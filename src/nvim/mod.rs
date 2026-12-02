@@ -646,4 +646,92 @@ mod tests {
 
         nvim.input(":qa!<CR>").unwrap();
     }
+
+    #[tokio::test]
+    async fn phase4_diagnostics_push_and_git_refresh_notification() {
+        let args = vec!["--clean".to_string()];
+        let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
+        nvim.ui_attach(80, 24).await.expect("nvim_ui_attach");
+        nvim.inject_bridge().await.expect("inject bridge.lua");
+
+        let mut model = crate::sidebar::model::SidebarModel::default();
+
+        // Wait for initial sidebar:state.
+        let got_init = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:state"
+                    && let Some(val) = notif.params.first()
+                    && model.apply_snapshot_value(val)
+                    && model.current_buf_id > 0
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_init, "expected initial sidebar:state");
+
+        // Publish 2 ERROR and 1 WARN diagnostics on the current buffer via vim.diagnostic.set.
+        let cur_buf = model.current_buf_id;
+        nvim.rpc()
+            .request(
+                "nvim_exec_lua",
+                vec![
+                    Value::from(
+                        r#"
+local buf = ...
+local ns = vim.api.nvim_create_namespace("vblist_test_diag")
+vim.diagnostic.set(ns, buf, {
+  { lnum = 0, col = 0, severity = vim.diagnostic.severity.ERROR, message = "err1" },
+  { lnum = 0, col = 1, severity = vim.diagnostic.severity.ERROR, message = "err2" },
+  { lnum = 0, col = 2, severity = vim.diagnostic.severity.WARN,  message = "warn1" },
+})
+"#,
+                    ),
+                    Value::Array(vec![Value::from(cur_buf)]),
+                ],
+            )
+            .await
+            .expect("set diagnostics");
+
+        let got_diags = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:state"
+                    && let Some(val) = notif.params.first()
+                    && model.apply_snapshot_value(val)
+                    && let Some(b) = model.buffer(cur_buf)
+                    && b.diag_error == 2
+                    && b.diag_warn == 1
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_diags, "expected diag_error=2 and diag_warn=1 in sidebar:state");
+
+        // Trigger DirChanged to verify sidebar:git_refresh notification is emitted.
+        nvim.rpc()
+            .request("nvim_command", vec![Value::from("cd .")])
+            .await
+            .expect("cd .");
+
+        let got_git_refresh = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:git_refresh" {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_git_refresh, "expected sidebar:git_refresh notification on DirChanged");
+
+        nvim.input(":qa!<CR>").unwrap();
+    }
 }

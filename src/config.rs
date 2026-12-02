@@ -18,11 +18,8 @@ pub struct SidebarConfig {
     pub min_width: u16,
     pub max_width: u16,
     pub visible_on_start: bool,
-    #[allow(dead_code)]
     pub show_icons: bool,
-    #[allow(dead_code)]
     pub show_git_status: bool,
-    #[allow(dead_code)]
     pub show_diagnostics: bool,
 }
 
@@ -50,15 +47,10 @@ pub struct ColorConfig {
     pub active_fg: String,
     pub inactive_fg: String,
     pub modified_fg: String,
-    #[allow(dead_code)]
     pub diag_error: String,
-    #[allow(dead_code)]
     pub diag_warn: String,
-    #[allow(dead_code)]
     pub git_modified: String,
-    #[allow(dead_code)]
     pub git_added: String,
-    #[allow(dead_code)]
     pub git_untracked: String,
 }
 
@@ -91,15 +83,10 @@ pub struct ThemeColors {
     pub active_fg: Color,
     pub inactive_fg: Color,
     pub modified_fg: Color,
-    #[allow(dead_code)]
     pub diag_error: Color,
-    #[allow(dead_code)]
     pub diag_warn: Color,
-    #[allow(dead_code)]
     pub git_modified: Color,
-    #[allow(dead_code)]
     pub git_added: Color,
-    #[allow(dead_code)]
     pub git_untracked: Color,
 }
 

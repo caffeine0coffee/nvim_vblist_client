@@ -1,6 +1,9 @@
+pub mod git;
+pub mod icons;
 pub mod model;
 
 use crate::config::SidebarConfig;
+use self::git::GitStatusSnapshot;
 use self::model::{ReorderOutcome, SidebarItem, SidebarModel};
 
 const MIN_NVIM_COLS: u16 = 10;
@@ -12,9 +15,13 @@ pub struct SidebarState {
     pub width: u16,
     pub min_width: u16,
     pub max_width: u16,
+    pub show_icons: bool,
+    pub show_git_status: bool,
+    pub show_diagnostics: bool,
     pub scroll_offset: usize,
     pub selected_index: usize,
     pub model: SidebarModel,
+    pub git: GitStatusSnapshot,
 }
 
 impl SidebarState {
@@ -24,9 +31,23 @@ impl SidebarState {
             width: cfg.width,
             min_width: cfg.min_width,
             max_width: cfg.max_width,
+            show_icons: cfg.show_icons,
+            show_git_status: cfg.show_git_status,
+            show_diagnostics: cfg.show_diagnostics,
             scroll_offset: 0,
             selected_index: 0,
             model: SidebarModel::default(),
+            git: GitStatusSnapshot::default(),
+        }
+    }
+
+    /// Updates cached Git status snapshot. Returns `true` if the snapshot changed.
+    pub fn apply_git_status(&mut self, snapshot: GitStatusSnapshot) -> bool {
+        if self.git != snapshot {
+            self.git = snapshot;
+            true
+        } else {
+            false
         }
     }
 

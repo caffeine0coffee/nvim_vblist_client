@@ -16,6 +16,7 @@ use crate::nvim::NvimSession;
 use crate::nvim::grid::GridState;
 use crate::nvim::rpc::RpcNotification;
 use crate::sidebar::SidebarState;
+use crate::sidebar::git::GitWorkerHandle;
 use crate::sidebar::model::{ReorderOutcome, SidebarItem};
 use crate::ui::{self, CursorStyleState};
 
@@ -40,6 +41,8 @@ pub async fn run(
     let mut focus = Focus::Neovim;
     let mut mouse_handler = MouseHandler::default();
     let mut last_cursor_style: Option<CursorStyleState> = None;
+    let (git_worker, mut git_rx) = GitWorkerHandle::spawn();
+    let mut last_git_cwd = String::new();
 
     nvim.ui_attach(initial_nvim_width, term_height).await?;
     nvim.inject_bridge().await?;
@@ -189,7 +192,7 @@ pub async fn run(
                 }
             }
 
-            // 2. Neovim RPC notifications (redraw, sidebar:state, sidebar:cmd, ...)
+            // 2. Neovim RPC notifications (redraw, sidebar:state, sidebar:cmd, sidebar:git_refresh)
             maybe_notif = notify_rx.recv() => {
                 match maybe_notif {
                     Some(notif) => {
@@ -200,6 +203,8 @@ pub async fn run(
                             &mut focus,
                             &mut mouse_handler,
                             &nvim,
+                            &git_worker,
+                            &mut last_git_cwd,
                             term_width,
                             term_height,
                         ) {
@@ -214,6 +219,8 @@ pub async fn run(
                                 &mut focus,
                                 &mut mouse_handler,
                                 &nvim,
+                                &git_worker,
+                                &mut last_git_cwd,
                                 term_width,
                                 term_height,
                             ) {
@@ -228,7 +235,16 @@ pub async fn run(
                 }
             }
 
-            // 3. Debounced resize flush to Neovim
+            // 3. Async Git status updates
+            maybe_git = git_rx.recv() => {
+                if let Some(snapshot) = maybe_git
+                    && sidebar.apply_git_status(snapshot)
+                {
+                    needs_draw = true;
+                }
+            }
+
+            // 4. Debounced resize flush to Neovim
             _ = async {
                 if let Some(timer) = resize_timer.as_mut() {
                     timer.as_mut().await;
@@ -243,7 +259,7 @@ pub async fn run(
                 }
             }
 
-            // 4. External termination signals (Unix)
+            // 5. External termination signals (Unix)
             _ = async {
                 #[cfg(unix)]
                 {
@@ -357,6 +373,8 @@ fn handle_rpc_notification(
     focus: &mut Focus,
     mouse_handler: &mut MouseHandler,
     nvim: &NvimSession,
+    git_worker: &GitWorkerHandle,
+    last_git_cwd: &mut String,
     term_width: u16,
     term_height: u16,
 ) -> bool {
@@ -369,8 +387,30 @@ fn handle_rpc_notification(
                 .is_some_and(|val| sidebar.model.apply_snapshot_value(val));
             if updated {
                 sidebar.clamp_selection(term_height as usize);
+                if sidebar.show_git_status
+                    && !sidebar.model.cwd.is_empty()
+                    && sidebar.model.cwd != *last_git_cwd
+                {
+                    *last_git_cwd = sidebar.model.cwd.clone();
+                    git_worker.request_refresh(&sidebar.model.cwd);
+                }
             }
             updated
+        }
+        "sidebar:git_refresh" => {
+            if sidebar.show_git_status {
+                let cwd = notif
+                    .params
+                    .first()
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(sidebar.model.cwd.as_str());
+                if !cwd.is_empty() {
+                    *last_git_cwd = cwd.to_string();
+                    git_worker.request_refresh(cwd);
+                }
+            }
+            false
         }
         "sidebar:cmd" => {
             let Some(cmd) = notif.params.first().and_then(|v| v.as_str()) else {

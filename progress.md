@@ -10,7 +10,7 @@
 - **Phase 1: 最小動作プロトタイプ** — 完了
 - **Phase 2: 垂直タブバー基盤** — 完了
 - **Phase 3: インタラクション** — 完了
-- **Phase 4: リッチ表示・仕上げ** — 未着手
+- **Phase 4: リッチ表示・仕上げ** — 完了
 
 ---
 
@@ -43,10 +43,10 @@
 - [x] Neovim 側 `:Sidebar*` コマンド連携とサイドバーフォーカス時のキーボード操作（`j/k/J/K/Enter/d/Esc`）
 
 ### Phase 4: リッチ表示・仕上げ
-- [ ] LSP 診断カウント（Error / Warn）の表示
-- [ ] Rust 非同期 Git ワーカー実装（`git status --porcelain` デバウンス・キャッシュ・状態表示）
-- [ ] Nerd Font アイコン対応
-- [ ] 重複ファイル名の親ディレクトリパス補完表示
+- [x] LSP 診断カウント（Error / Warn）の表示
+- [x] Rust 非同期 Git ワーカー実装（`git status --porcelain` デバウンス・キャッシュ・状態表示）
+- [x] Nerd Font アイコン対応
+- [x] 重複ファイル名の親ディレクトリパス補完表示
 
 ---
 
@@ -84,3 +84,10 @@
   - `src/nvim/bridge.lua` に `is_user_buffer` フィルタを導入し、`buflisted == false` / `buftype != ""` / Neo-tree 等のプラグイン系バッファを除外。
   - `src/sidebar/model.rs` / `src/sidebar/mod.rs` / `src/ui/sidebar_view.rs` / `src/nvim/mod.rs` / `src/app.rs` を刷新し、`Hidden Buffers` セクションを廃止して Tabpage ごとに所属バッファを保持する Chrome 垂直タブバー方式へ変更（タブ内並べ替え・タブ間ドラッグ移動・エディタペインを潰さないバッファ切替・安全クローズ対応）。
   - `blueprint.md` / `README.md` を最新仕様へ更新し、全 18 テストおよび `cargo clippy --all-targets -- -D warnings` のパスを確認。
+- **Phase 4 実装完了**:
+  - `src/sidebar/icons.rs` を新設し、ファイル名・拡張子・Neovim `filetype` から Nerd Font アイコンと推奨アクセント色を解決する仕組みを実装。
+  - `src/sidebar/git.rs` を新設し、`tokio::process::Command` による非同期・150ms デバウンス付き `git rev-parse --show-toplevel` / `git status --porcelain=v1 -z -uall` ワーカー（差分キャッシュ・symlink 正規化パス照合対応）を実装。
+  - `src/sidebar/model.rs` に重複 basename を最小限の親ディレクトリパスで識別する `display_labels()`（例: `ui/mod.rs`, `sidebar/mod.rs`）を実装。
+  - `src/sidebar/mod.rs` / `src/config.rs` / `src/app.rs` を更新し、`show_icons` / `show_git_status` / `show_diagnostics` 設定および `diag_*` / `git_*` テーマ色を有効化、初回 `cwd` 取得・`DirChanged`・`sidebar:git_refresh` に連動して非同期 Git ステータスを更新するよう統合。
+  - `src/ui/sidebar_view.rs` を更新し、Nerd Font アイコン・控えめ色での親ディレクトリ補完・右寄せ優先度付きバッジ（LSP 診断 `E`/`W`・Git 状態 `M`/`A`/`?`・未保存 `●`・閉じる `×`）の描画を実装。
+  - `blueprint.md` / `README.md` を最新仕様へ更新し、全 24 テスト（実 Git リポジトリ照会テストおよび実 Neovim での `vim.diagnostic.set` 通知・`sidebar:git_refresh` 統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。

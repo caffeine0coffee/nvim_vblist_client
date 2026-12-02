@@ -9,17 +9,22 @@ pub struct BufferInfo {
     pub buf_id: u64,
     pub name: String,
     pub modified: bool,
+    #[allow(dead_code)]
     pub readonly: bool,
-    #[allow(dead_code)]
     pub filetype: String,
-    #[allow(dead_code)]
     pub buftype: String,
-    #[allow(dead_code)]
     pub listed: bool,
-    #[allow(dead_code)]
     pub diag_error: u32,
-    #[allow(dead_code)]
     pub diag_warn: u32,
+}
+
+/// Disambiguated display label for a buffer entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayLabel {
+    /// Optional disambiguating parent directory prefix ending with `/` (e.g. `"ui/"`).
+    pub parent: Option<String>,
+    /// Basename (or `"[No Name]"`).
+    pub filename: String,
 }
 
 impl BufferInfo {
@@ -205,7 +210,6 @@ impl SidebarItem {
 /// Holds the Tabpage -> Tab-scoped Buffer List tree and client-side custom ordering.
 #[derive(Debug, Default)]
 pub struct SidebarModel {
-    #[allow(dead_code)]
     pub cwd: String,
     pub current_tab_id: u64,
     #[allow(dead_code)]
@@ -342,6 +346,107 @@ impl SidebarModel {
 
     pub fn buffer(&self, buf_id: u64) -> Option<&BufferInfo> {
         self.buffers.get(&buf_id)
+    }
+
+    /// Computes display labels for all known buffers, disambiguating duplicate basenames
+    /// with the minimal distinguishing parent directory prefix (e.g. `ui/mod.rs`, `sidebar/mod.rs`).
+    pub fn display_labels(&self) -> HashMap<u64, DisplayLabel> {
+        let mut out = HashMap::with_capacity(self.buffers.len());
+        // Group named buffers by basename -> list of (buf_id, parents_from_nearest).
+        let mut groups: HashMap<String, Vec<(u64, Vec<String>)>> = HashMap::new();
+
+        for (&buf_id, info) in &self.buffers {
+            if info.name.is_empty() {
+                out.insert(
+                    buf_id,
+                    DisplayLabel {
+                        parent: None,
+                        filename: "[No Name]".to_string(),
+                    },
+                );
+                continue;
+            }
+
+            let normal_parts: Vec<String> = Path::new(&info.name)
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => s.to_str().map(|s| s.to_string()),
+                    _ => None,
+                })
+                .collect();
+
+            let Some((filename, parent_slice)) = normal_parts.split_last() else {
+                out.insert(
+                    buf_id,
+                    DisplayLabel {
+                        parent: None,
+                        filename: info.display_name(),
+                    },
+                );
+                continue;
+            };
+
+            let parents_rev: Vec<String> = parent_slice.iter().rev().cloned().collect();
+            groups
+                .entry(filename.clone())
+                .or_default()
+                .push((buf_id, parents_rev));
+        }
+
+        for (filename, entries) in groups {
+            if entries.len() == 1 {
+                let (buf_id, _) = &entries[0];
+                out.insert(
+                    *buf_id,
+                    DisplayLabel {
+                        parent: None,
+                        filename,
+                    },
+                );
+                continue;
+            }
+
+            for (i, (buf_id, parents_rev)) in entries.iter().enumerate() {
+                if parents_rev.is_empty() {
+                    out.insert(
+                        *buf_id,
+                        DisplayLabel {
+                            parent: None,
+                            filename: filename.clone(),
+                        },
+                    );
+                    continue;
+                }
+
+                let mut chosen_depth = parents_rev.len();
+                for depth in 1..=parents_rev.len() {
+                    let prefix = &parents_rev[..depth];
+                    let collides = entries.iter().enumerate().any(|(j, (_, other))| {
+                        i != j && other.len() >= depth && &other[..depth] == prefix
+                    });
+                    if !collides {
+                        chosen_depth = depth;
+                        break;
+                    }
+                }
+
+                let parent_path = parents_rev[..chosen_depth]
+                    .iter()
+                    .rev()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.insert(
+                    *buf_id,
+                    DisplayLabel {
+                        parent: Some(format!("{}/", parent_path)),
+                        filename: filename.clone(),
+                    },
+                );
+            }
+        }
+
+        out
     }
 
     /// Finds the flattened row index of the item matching `key`.
@@ -795,5 +900,77 @@ mod tests {
             }
         );
         assert_eq!(model.tab_order, vec![2, 1]);
+    }
+
+    #[test]
+    fn disambiguates_duplicate_filenames_with_minimal_parent_paths() {
+        let mut model = SidebarModel::default();
+        model.apply_snapshot(NvimSnapshot {
+            cwd: "/repo".into(),
+            current_tab: 1,
+            current_win: 10,
+            current_buf: 1,
+            tabs: vec![TabSnapshot {
+                tab_id: 1,
+                tab_nr: 1,
+                active_win: 10,
+                windows: vec![WindowSnapshot {
+                    win_id: 10,
+                    buf_id: 1,
+                }],
+            }],
+            buffers: vec![
+                buf(1, "/repo/src/main.rs", true),
+                buf(2, "/repo/src/ui/mod.rs", true),
+                buf(3, "/repo/src/sidebar/mod.rs", true),
+                buf(4, "/repo/a/x/index.ts", true),
+                buf(5, "/repo/b/x/index.ts", true),
+                buf(6, "", true),
+            ],
+        });
+
+        let labels = model.display_labels();
+        assert_eq!(
+            labels[&1],
+            DisplayLabel {
+                parent: None,
+                filename: "main.rs".into(),
+            }
+        );
+        assert_eq!(
+            labels[&2],
+            DisplayLabel {
+                parent: Some("ui/".into()),
+                filename: "mod.rs".into(),
+            }
+        );
+        assert_eq!(
+            labels[&3],
+            DisplayLabel {
+                parent: Some("sidebar/".into()),
+                filename: "mod.rs".into(),
+            }
+        );
+        assert_eq!(
+            labels[&4],
+            DisplayLabel {
+                parent: Some("a/x/".into()),
+                filename: "index.ts".into(),
+            }
+        );
+        assert_eq!(
+            labels[&5],
+            DisplayLabel {
+                parent: Some("b/x/".into()),
+                filename: "index.ts".into(),
+            }
+        );
+        assert_eq!(
+            labels[&6],
+            DisplayLabel {
+                parent: None,
+                filename: "[No Name]".into(),
+            }
+        );
     }
 }

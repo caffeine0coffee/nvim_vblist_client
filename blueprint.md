@@ -81,9 +81,10 @@ src/
 │   ├── grid.rs          # ext_linegrid 状態管理（セル配列、hl_attr テーブル、カーソル位置・形状）
 │   └── bridge.lua       # 起動時に nvim_exec_lua で注入する軽量Luaスクリプト
 ├── sidebar/
-│   ├── mod.rs           # サイドバー状態（選択カーソル、スクロール位置、開閉状態、幅）
-│   ├── model.rs         # Tabpage / Window / Buffer ツリー構造 & カスタム順序マージロジック
-│   └── git.rs           # 非同期 `git status --porcelain` 実行・デバウンス・キャッシュ
+│   ├── mod.rs           # サイドバー状態（選択カーソル、スクロール位置、開閉状態、幅、表示トグル、Gitキャッシュ）
+│   ├── model.rs         # Tabpage / Buffer ツリー構造、カスタム順序管理、重複ファイル名の親パス補完
+│   ├── icons.rs         # ファイル名・拡張子・filetype からの Nerd Font アイコン解決
+│   └── git.rs           # 非同期 `git status --porcelain=v1 -z -uall` 実行・デバウンス・キャッシュ
 └── ui/
     ├── mod.rs           # 全体レイアウト（左: サイドバー | 境界線 | 右: Neovimグリッド）
     ├── sidebar_view.rs  # ratatui によるツリー・アイコン・LSP・Gitステータス描画
