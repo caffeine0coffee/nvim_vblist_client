@@ -112,6 +112,128 @@ impl NvimSession {
         self.rpc.notify("nvim_input", vec![Value::from(keys)])
     }
 
+    /// Sends a mouse event to Neovim via `nvim_input_mouse`.
+    pub fn input_mouse(
+        &self,
+        button: &str,
+        action: &str,
+        modifier: &str,
+        grid: u64,
+        row: u16,
+        col: u16,
+    ) -> Result<()> {
+        self.rpc.notify(
+            "nvim_input_mouse",
+            vec![
+                Value::from(button),
+                Value::from(action),
+                Value::from(modifier),
+                Value::from(grid),
+                Value::from(row as u64),
+                Value::from(col as u64),
+            ],
+        )
+    }
+
+    /// Switches Neovim's active tabpage to `tab_id` if valid.
+    pub fn select_tab(&self, tab_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local t = ...
+if vim.api.nvim_tabpage_is_valid(t) then
+  pcall(vim.api.nvim_set_current_tabpage, t)
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(tab_id)])
+    }
+
+    /// Switches Neovim's active window (and its parent tabpage) to `win_id` if valid.
+    pub fn select_window(&self, win_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local w = ...
+if vim.api.nvim_win_is_valid(w) then
+  pcall(vim.api.nvim_set_current_win, w)
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(win_id)])
+    }
+
+    /// Opens `buf_id` in Neovim's current window if valid.
+    pub fn select_buffer(&self, buf_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local b = ...
+if vim.api.nvim_buf_is_valid(b) then
+  pcall(vim.api.nvim_set_current_buf, b)
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(buf_id)])
+    }
+
+    /// Closes a tabpage safely (does nothing if it is the last remaining tabpage).
+    pub fn close_tab(&self, tab_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local t = ...
+if vim.api.nvim_tabpage_is_valid(t) and #vim.api.nvim_list_tabpages() > 1 then
+  local ok, nr = pcall(vim.api.nvim_tabpage_get_number, t)
+  if ok and nr then
+    pcall(vim.cmd, "tabclose " .. tostring(nr))
+  end
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(tab_id)])
+    }
+
+    /// Closes a window safely (respects modified buffers and avoids closing the last window).
+    pub fn close_window(&self, win_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local w = ...
+if vim.api.nvim_win_is_valid(w) then
+  pcall(vim.api.nvim_win_close, w, false)
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(win_id)])
+    }
+
+    /// Deletes a buffer safely (`:bdelete`, respecting unsaved changes).
+    pub fn close_buffer(&self, buf_id: u64) -> Result<()> {
+        const LUA: &str = r#"
+local b = ...
+if vim.api.nvim_buf_is_valid(b) then
+  pcall(vim.api.nvim_buf_delete, b, { force = false })
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(buf_id)])
+    }
+
+    /// Reorders `tab_id` by `delta` positions (`-1` = up/left, `+1` = down/right) via `:tabmove`,
+    /// preserving the previously active tabpage and triggering an immediate state push.
+    pub fn move_tab(&self, tab_id: u64, delta: isize) -> Result<()> {
+        if delta == 0 {
+            return Ok(());
+        }
+        const LUA: &str = r#"
+local t, delta = ...
+if not vim.api.nvim_tabpage_is_valid(t) or delta == 0 then
+  return
+end
+local prev = vim.api.nvim_get_current_tabpage()
+pcall(vim.api.nvim_set_current_tabpage, t)
+local arg = delta > 0 and ("+" .. tostring(delta)) or tostring(delta)
+pcall(vim.cmd, "tabmove " .. arg)
+if prev ~= t and vim.api.nvim_tabpage_is_valid(prev) then
+  pcall(vim.api.nvim_set_current_tabpage, prev)
+end
+if type(_G.__nvim_vblist_emit_state) == "function" then
+  _G.__nvim_vblist_emit_state()
+end
+"#;
+        self.exec_lua_notify(LUA, vec![Value::from(tab_id), Value::from(delta as i64)])
+    }
+
+    fn exec_lua_notify(&self, code: &str, args: Vec<Value>) -> Result<()> {
+        self.rpc
+            .notify("nvim_exec_lua", vec![Value::from(code), Value::Array(args)])
+    }
+
     /// Attempts to cleanly terminate and reap the Neovim child process.
     pub fn shutdown(&mut self) {
         let _ = self.rpc.notify("nvim_ui_detach", vec![]);
@@ -312,6 +434,158 @@ mod tests {
         assert_eq!(win_count, 3, "expected 3 windows across 2 tabs, items: {:?}", items);
         assert_eq!(hidden_names, vec!["vblist_hidden.txt".to_string()]);
         assert!(received_toggle, "expected :SidebarToggle RPC notification");
+
+        nvim.input(":qa!<CR>").unwrap();
+    }
+
+    #[tokio::test]
+    async fn phase3_switch_close_tabmove_and_mouse_forwarding() {
+        use crate::sidebar::model::SidebarModel;
+
+        let args = vec!["--clean".to_string(), "-n".to_string()];
+        let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
+
+        nvim.ui_attach(60, 20).await.expect("ui_attach");
+        nvim.inject_bridge().await.expect("inject_bridge");
+
+        // Setup: 2 tabs, tab 1 has 2 windows, plus 1 hidden buffer.
+        for cmd in [
+            "edit /tmp/vblist_p3_a.txt",
+            "vsplit /tmp/vblist_p3_b.txt",
+            "badd /tmp/vblist_p3_hidden.txt",
+            "tabnew /tmp/vblist_p3_tab2.txt",
+            "set mouse=a",
+        ] {
+            nvim.rpc()
+                .request("nvim_command", vec![Value::from(cmd)])
+                .await
+                .unwrap();
+        }
+
+        let mut model = SidebarModel::default();
+        let mut grid = GridState::new(60, 20);
+
+        async fn wait_state<F>(
+            notify_rx: &mut mpsc::UnboundedReceiver<RpcNotification>,
+            grid: &mut GridState,
+            model: &mut SidebarModel,
+            mut pred: F,
+        ) -> bool
+        where
+            F: FnMut(&SidebarModel, &GridState) -> bool,
+        {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline {
+                if pred(model, grid) {
+                    return true;
+                }
+                match tokio::time::timeout(Duration::from_millis(200), notify_rx.recv()).await {
+                    Ok(Some(notif)) => match notif.method.as_str() {
+                        "redraw" => {
+                            grid.handle_redraw(&notif.params);
+                        }
+                        "sidebar:state" => {
+                            if let Some(val) = notif.params.first() {
+                                model.apply_snapshot_value(val);
+                            }
+                        }
+                        _ => {}
+                    },
+                    Ok(None) => return pred(model, grid),
+                    Err(_) => {}
+                }
+            }
+            pred(model, grid)
+        }
+
+        // Wait for initial 2 tabs.
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |m, _| {
+                m.items()
+                    .iter()
+                    .filter(|i| matches!(i, crate::sidebar::model::SidebarItem::TabHeader { .. }))
+                    .count()
+                    == 2
+            })
+            .await
+        );
+
+        let initial_tabs: Vec<u64> = model
+            .items()
+            .into_iter()
+            .filter_map(|i| match i {
+                crate::sidebar::model::SidebarItem::TabHeader { tab_id, .. } => Some(tab_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(initial_tabs.len(), 2);
+        let first_tab = initial_tabs[0];
+        let second_tab = initial_tabs[1];
+
+        // Move first tab down (+1) via :tabmove and verify Neovim reports reversed tab order.
+        nvim.move_tab(first_tab, 1).expect("move_tab");
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |m, _| {
+                let tabs: Vec<u64> = m
+                    .items()
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        crate::sidebar::model::SidebarItem::TabHeader { tab_id, .. } => {
+                            Some(tab_id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                tabs == vec![second_tab, first_tab]
+            })
+            .await,
+            "expected tab order to swap after move_tab"
+        );
+
+        // Switch active tab to first_tab via select_tab.
+        nvim.select_tab(first_tab).expect("select_tab");
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |m, _| {
+                m.current_tab_id == first_tab
+            })
+            .await,
+            "expected current_tab_id to become first_tab"
+        );
+
+        // Close second_tab via close_tab and confirm only 1 tab remains.
+        nvim.close_tab(second_tab).expect("close_tab");
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |m, _| {
+                m.items()
+                    .iter()
+                    .filter(|i| matches!(i, crate::sidebar::model::SidebarItem::TabHeader { .. }))
+                    .count()
+                    == 1
+            })
+            .await,
+            "expected 1 tab remaining after close_tab"
+        );
+
+        // Verify mouse forwarding works (type 3 lines, click row 2 col 3, cursor moves to row 2).
+        nvim.input("i12345<CR>67890<CR>abcde<Esc>gg").expect("type lines");
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |_, g| {
+                g.cursor_row == 0
+            })
+            .await
+        );
+        nvim.input_mouse("left", "press", "", 0, 2, 3)
+            .expect("mouse press");
+        nvim.input_mouse("left", "release", "", 0, 2, 3)
+            .expect("mouse release");
+        assert!(
+            wait_state(&mut notify_rx, &mut grid, &mut model, |_, g| {
+                g.cursor_row == 2
+            })
+            .await,
+            "expected mouse click to move Neovim cursor to row 2, got {}",
+            grid.cursor_row
+        );
 
         nvim.input(":qa!<CR>").unwrap();
     }

@@ -140,18 +140,15 @@ struct TabState {
 }
 
 /// Flattened row item rendered in the vertical sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarItem {
     TabHeader {
-        #[allow(dead_code)]
         tab_id: u64,
         tab_nr: u64,
         is_current: bool,
     },
     WindowEntry {
-        #[allow(dead_code)]
         tab_id: u64,
-        #[allow(dead_code)]
         win_id: u64,
         buf_id: u64,
         is_current_win: bool,
@@ -163,6 +160,51 @@ pub enum SidebarItem {
     HiddenBufferEntry {
         buf_id: u64,
     },
+}
+
+/// Stable identity key for tracking a sidebar item across reorders/refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarItemKey {
+    Tab(u64),
+    Window(u64),
+    HiddenBuffer(u64),
+}
+
+/// Result of attempting to reorder an item in `SidebarModel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReorderOutcome {
+    /// No reorder was performed (e.g. already at boundary or incompatible drop target).
+    NoChange,
+    /// Client-side order was updated (window within tab or hidden buffer).
+    LocalOnly,
+    /// Tabpage order was updated and must be synced to Neovim via `:tabmove`.
+    TabMoved { tab_id: u64, delta: isize },
+}
+
+impl SidebarItem {
+    /// Returns `true` if this row can be focused/selected by keyboard or clicked.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(self, Self::HiddenHeader { .. })
+    }
+
+    /// Returns `true` if this row represents a switchable buffer/window target
+    /// (`:SidebarNext` / `:SidebarPrev`).
+    pub fn is_switchable(&self) -> bool {
+        matches!(
+            self,
+            Self::WindowEntry { .. } | Self::HiddenBufferEntry { .. }
+        )
+    }
+
+    /// Returns a stable identity key for selectable items.
+    pub fn key(&self) -> Option<SidebarItemKey> {
+        match *self {
+            Self::TabHeader { tab_id, .. } => Some(SidebarItemKey::Tab(tab_id)),
+            Self::WindowEntry { win_id, .. } => Some(SidebarItemKey::Window(win_id)),
+            Self::HiddenBufferEntry { buf_id } => Some(SidebarItemKey::HiddenBuffer(buf_id)),
+            Self::HiddenHeader { .. } => None,
+        }
+    }
 }
 
 /// Holds the Tabpage -> Window tree, Hidden Buffers list, and client-side custom ordering.
@@ -294,6 +336,173 @@ impl SidebarModel {
     pub fn buffer(&self, buf_id: u64) -> Option<&BufferInfo> {
         self.buffers.get(&buf_id)
     }
+
+    /// Finds the flattened row index of the item matching `key`.
+    pub fn index_of_key(&self, key: SidebarItemKey) -> Option<usize> {
+        self.items()
+            .iter()
+            .position(|item| item.key() == Some(key))
+    }
+
+    /// Finds the flattened row index of the currently active Neovim window.
+    pub fn index_of_current_win(&self) -> Option<usize> {
+        self.index_of_key(SidebarItemKey::Window(self.current_win_id))
+    }
+
+    /// Reorders `item` by `delta` steps (`-1` = up, `+1` = down) within its group.
+    pub fn reorder_item_by(&mut self, item: &SidebarItem, delta: isize) -> ReorderOutcome {
+        if delta == 0 {
+            return ReorderOutcome::NoChange;
+        }
+        match *item {
+            SidebarItem::TabHeader { tab_id, .. } => match self.move_tab_by(tab_id, delta) {
+                Some(actual) => ReorderOutcome::TabMoved {
+                    tab_id,
+                    delta: actual,
+                },
+                None => ReorderOutcome::NoChange,
+            },
+            SidebarItem::WindowEntry { tab_id, win_id, .. } => {
+                if self.move_window_by(tab_id, win_id, delta) {
+                    ReorderOutcome::LocalOnly
+                } else {
+                    ReorderOutcome::NoChange
+                }
+            }
+            SidebarItem::HiddenBufferEntry { buf_id } => {
+                if self.move_hidden_by(buf_id, delta) {
+                    ReorderOutcome::LocalOnly
+                } else {
+                    ReorderOutcome::NoChange
+                }
+            }
+            SidebarItem::HiddenHeader { .. } => ReorderOutcome::NoChange,
+        }
+    }
+
+    /// Reorders `source` to the position of `target` within the same group (drag-and-drop).
+    pub fn reorder_item_to(&mut self, source: &SidebarItem, target: &SidebarItem) -> ReorderOutcome {
+        match (*source, *target) {
+            (
+                SidebarItem::TabHeader {
+                    tab_id: src_tab, ..
+                },
+                SidebarItem::TabHeader {
+                    tab_id: dst_tab, ..
+                }
+                | SidebarItem::WindowEntry {
+                    tab_id: dst_tab, ..
+                },
+            ) => match self.move_tab_to(src_tab, dst_tab) {
+                Some(actual) => ReorderOutcome::TabMoved {
+                    tab_id: src_tab,
+                    delta: actual,
+                },
+                None => ReorderOutcome::NoChange,
+            },
+            (
+                SidebarItem::WindowEntry {
+                    tab_id: src_tab,
+                    win_id: src_win,
+                    ..
+                },
+                SidebarItem::WindowEntry {
+                    tab_id: dst_tab,
+                    win_id: dst_win,
+                    ..
+                },
+            ) if src_tab == dst_tab => {
+                if self.move_window_to(src_tab, src_win, dst_win) {
+                    ReorderOutcome::LocalOnly
+                } else {
+                    ReorderOutcome::NoChange
+                }
+            }
+            (
+                SidebarItem::HiddenBufferEntry { buf_id: src_buf },
+                SidebarItem::HiddenBufferEntry { buf_id: dst_buf },
+            ) => {
+                if self.move_hidden_to(src_buf, dst_buf) {
+                    ReorderOutcome::LocalOnly
+                } else {
+                    ReorderOutcome::NoChange
+                }
+            }
+            _ => ReorderOutcome::NoChange,
+        }
+    }
+
+    pub fn move_tab_by(&mut self, tab_id: u64, delta: isize) -> Option<isize> {
+        let actual = move_id_by(&mut self.tab_order, tab_id, delta)?;
+        self.renumber_tabs();
+        Some(actual)
+    }
+
+    pub fn move_tab_to(&mut self, tab_id: u64, target_tab_id: u64) -> Option<isize> {
+        let actual = move_id_to(&mut self.tab_order, tab_id, target_tab_id)?;
+        self.renumber_tabs();
+        Some(actual)
+    }
+
+    pub fn move_window_by(&mut self, tab_id: u64, win_id: u64, delta: isize) -> bool {
+        self.win_order
+            .get_mut(&tab_id)
+            .and_then(|order| move_id_by(order, win_id, delta))
+            .is_some()
+    }
+
+    pub fn move_window_to(&mut self, tab_id: u64, win_id: u64, target_win_id: u64) -> bool {
+        self.win_order
+            .get_mut(&tab_id)
+            .and_then(|order| move_id_to(order, win_id, target_win_id))
+            .is_some()
+    }
+
+    pub fn move_hidden_by(&mut self, buf_id: u64, delta: isize) -> bool {
+        move_id_by(&mut self.hidden_order, buf_id, delta).is_some()
+    }
+
+    pub fn move_hidden_to(&mut self, buf_id: u64, target_buf_id: u64) -> bool {
+        move_id_to(&mut self.hidden_order, buf_id, target_buf_id).is_some()
+    }
+
+    fn renumber_tabs(&mut self) {
+        for (idx, &tab_id) in self.tab_order.iter().enumerate() {
+            if let Some(tab) = self.tabs.get_mut(&tab_id) {
+                tab.tab_nr = (idx + 1) as u64;
+            }
+        }
+    }
+}
+
+/// Moves `id` by `delta` positions in `order`, clamping to valid bounds.
+/// Returns the actual signed displacement if the element moved.
+fn move_id_by(order: &mut Vec<u64>, id: u64, delta: isize) -> Option<isize> {
+    let src = order.iter().position(|&x| x == id)?;
+    let max_idx = order.len().saturating_sub(1) as isize;
+    let dst = (src as isize + delta).clamp(0, max_idx) as usize;
+    if dst == src {
+        return None;
+    }
+    let item = order.remove(src);
+    order.insert(dst, item);
+    Some(dst as isize - src as isize)
+}
+
+/// Moves `id` to the current index of `target_id` in `order`.
+/// Returns the actual signed displacement if the element moved.
+fn move_id_to(order: &mut Vec<u64>, id: u64, target_id: u64) -> Option<isize> {
+    if id == target_id {
+        return None;
+    }
+    let src = order.iter().position(|&x| x == id)?;
+    let dst = order.iter().position(|&x| x == target_id)?;
+    if src == dst {
+        return None;
+    }
+    let item = order.remove(src);
+    order.insert(dst, item);
+    Some(dst as isize - src as isize)
 }
 
 /// Retains existing items that are still live (in their custom order),
@@ -436,5 +645,87 @@ mod tests {
                 SidebarItem::HiddenBufferEntry { buf_id: 5 },
             ]
         );
+    }
+
+    #[test]
+    fn reorders_tabs_windows_and_hidden_buffers_by_step_and_target() {
+        let mut model = SidebarModel::default();
+        model.apply_snapshot(NvimSnapshot {
+            cwd: "/tmp".into(),
+            current_tab: 1,
+            current_win: 10,
+            current_buf: 1,
+            tabs: vec![
+                TabSnapshot {
+                    tab_id: 1,
+                    tab_nr: 1,
+                    active_win: 10,
+                    windows: vec![
+                        WindowSnapshot { win_id: 10, buf_id: 1 },
+                        WindowSnapshot { win_id: 11, buf_id: 2 },
+                    ],
+                },
+                TabSnapshot {
+                    tab_id: 2,
+                    tab_nr: 2,
+                    active_win: 20,
+                    windows: vec![WindowSnapshot { win_id: 20, buf_id: 3 }],
+                },
+            ],
+            buffers: vec![
+                buf(1, "/tmp/a.rs", true),
+                buf(2, "/tmp/b.rs", true),
+                buf(3, "/tmp/c.rs", true),
+                buf(4, "/tmp/h1.rs", true),
+                buf(5, "/tmp/h2.rs", true),
+            ],
+        });
+
+        // Move window 10 down inside tab 1.
+        let win10 = SidebarItem::WindowEntry {
+            tab_id: 1,
+            win_id: 10,
+            buf_id: 1,
+            is_current_win: true,
+            is_active_in_tab: true,
+        };
+        assert_eq!(model.reorder_item_by(&win10, 1), ReorderOutcome::LocalOnly);
+        assert_eq!(model.win_order[&1], vec![11, 10]);
+
+        // Cross-tab window drag is rejected.
+        let win20 = SidebarItem::WindowEntry {
+            tab_id: 2,
+            win_id: 20,
+            buf_id: 3,
+            is_current_win: false,
+            is_active_in_tab: true,
+        };
+        assert_eq!(model.reorder_item_to(&win10, &win20), ReorderOutcome::NoChange);
+
+        // Move hidden buffer 5 up to 4.
+        let h1 = SidebarItem::HiddenBufferEntry { buf_id: 4 };
+        let h2 = SidebarItem::HiddenBufferEntry { buf_id: 5 };
+        assert_eq!(model.reorder_item_to(&h2, &h1), ReorderOutcome::LocalOnly);
+        assert_eq!(model.hidden_order, vec![5, 4]);
+
+        // Move tab 1 to tab 2's position -> returns TabMoved { tab_id: 1, delta: 1 }.
+        let tab1 = SidebarItem::TabHeader {
+            tab_id: 1,
+            tab_nr: 1,
+            is_current: true,
+        };
+        let tab2 = SidebarItem::TabHeader {
+            tab_id: 2,
+            tab_nr: 2,
+            is_current: false,
+        };
+        assert_eq!(
+            model.reorder_item_to(&tab1, &tab2),
+            ReorderOutcome::TabMoved {
+                tab_id: 1,
+                delta: 1,
+            }
+        );
+        assert_eq!(model.tab_order, vec![2, 1]);
     }
 }

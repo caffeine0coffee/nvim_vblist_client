@@ -1,7 +1,7 @@
 pub mod model;
 
 use crate::config::SidebarConfig;
-use self::model::SidebarModel;
+use self::model::{ReorderOutcome, SidebarItem, SidebarModel};
 
 const MIN_NVIM_COLS: u16 = 10;
 
@@ -10,12 +10,9 @@ const MIN_NVIM_COLS: u16 = 10;
 pub struct SidebarState {
     pub visible: bool,
     pub width: u16,
-    #[allow(dead_code)]
     pub min_width: u16,
-    #[allow(dead_code)]
     pub max_width: u16,
     pub scroll_offset: usize,
-    #[allow(dead_code)]
     pub selected_index: usize,
     pub model: SidebarModel,
 }
@@ -60,5 +57,243 @@ impl SidebarState {
     /// Toggles sidebar visibility.
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
+    }
+
+    /// Updates sidebar width clamped to `[min_width, max_width]` and terminal bounds.
+    /// Returns `true` if the width changed.
+    pub fn set_width(&mut self, desired: u16, term_width: u16) -> bool {
+        let max_allowed = term_width
+            .saturating_sub(MIN_NVIM_COLS + 1)
+            .min(self.max_width);
+        let min_allowed = self.min_width.min(max_allowed);
+        let clamped = desired.clamp(min_allowed, max_allowed).max(1);
+        if clamped != self.width {
+            self.width = clamped;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Scrolls the sidebar viewport upward by `lines`. Returns `true` if `scroll_offset` changed.
+    pub fn scroll_up(&mut self, lines: usize) -> bool {
+        let next = self.scroll_offset.saturating_sub(lines);
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Scrolls the sidebar viewport downward by `lines`. Returns `true` if `scroll_offset` changed.
+    pub fn scroll_down(&mut self, lines: usize, viewport_height: usize) -> bool {
+        let total = self.model.items().len();
+        let max_offset = total.saturating_sub(viewport_height.max(1));
+        let next = (self.scroll_offset + lines).min(max_offset);
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ensures `scroll_offset` is within valid bounds for the current item count and viewport height.
+    pub fn clamp_scroll(&mut self, viewport_height: usize) {
+        let total = self.model.items().len();
+        let max_offset = total.saturating_sub(viewport_height.max(1));
+        if self.scroll_offset > max_offset {
+            self.scroll_offset = max_offset;
+        }
+    }
+
+    /// Adjusts `scroll_offset` so that `index` is visible inside `viewport_height`.
+    pub fn ensure_visible(&mut self, index: usize, viewport_height: usize) {
+        let vh = viewport_height.max(1);
+        if index < self.scroll_offset {
+            self.scroll_offset = index;
+        } else if index >= self.scroll_offset + vh {
+            self.scroll_offset = index + 1 - vh;
+        }
+        self.clamp_scroll(vh);
+    }
+
+    /// Clamps `selected_index` to a valid selectable row if any exists.
+    pub fn clamp_selection(&mut self, viewport_height: usize) {
+        let items = self.model.items();
+        if items.is_empty() {
+            self.selected_index = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+        if self.selected_index >= items.len() {
+            self.selected_index = items.len() - 1;
+        }
+        if !items[self.selected_index].is_selectable() {
+            if let Some(next) = ((self.selected_index + 1)..items.len())
+                .find(|&i| items[i].is_selectable())
+            {
+                self.selected_index = next;
+            } else if let Some(prev) = (0..self.selected_index)
+                .rev()
+                .find(|&i| items[i].is_selectable())
+            {
+                self.selected_index = prev;
+            }
+        }
+        self.clamp_scroll(viewport_height);
+    }
+
+    /// Moves `selected_index` to the currently active Neovim window (if present).
+    pub fn sync_selection_to_current(&mut self, viewport_height: usize) {
+        if let Some(idx) = self.model.index_of_current_win() {
+            self.selected_index = idx;
+            self.ensure_visible(idx, viewport_height);
+        } else {
+            self.clamp_selection(viewport_height);
+        }
+    }
+
+    /// Moves `selected_index` down to the next selectable row.
+    pub fn select_next(&mut self, viewport_height: usize) -> bool {
+        let items = self.model.items();
+        if items.is_empty() {
+            return false;
+        }
+        if let Some(next) = ((self.selected_index + 1)..items.len())
+            .find(|&i| items[i].is_selectable())
+        {
+            self.selected_index = next;
+            self.ensure_visible(next, viewport_height);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves `selected_index` up to the previous selectable row.
+    pub fn select_prev(&mut self, viewport_height: usize) -> bool {
+        let items = self.model.items();
+        if items.is_empty() || self.selected_index == 0 {
+            return false;
+        }
+        if let Some(prev) = (0..self.selected_index.min(items.len()))
+            .rev()
+            .find(|&i| items[i].is_selectable())
+        {
+            self.selected_index = prev;
+            self.ensure_visible(prev, viewport_height);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the currently selected `SidebarItem`, if valid.
+    pub fn selected_item(&self) -> Option<SidebarItem> {
+        let items = self.model.items();
+        items.get(self.selected_index).cloned()
+    }
+
+    /// Maps a 0-based screen row within the sidebar to `(flattened_index, SidebarItem)`.
+    pub fn item_at_row(&self, row: u16) -> Option<(usize, SidebarItem)> {
+        let idx = self.scroll_offset + row as usize;
+        let items = self.model.items();
+        items.get(idx).cloned().map(|item| (idx, item))
+    }
+
+    /// Returns the next or previous switchable item (`WindowEntry` / `HiddenBufferEntry`)
+    /// relative to the currently active window, wrapping around.
+    pub fn cycle_switchable_item(&self, forward: bool) -> Option<SidebarItem> {
+        let items = self.model.items();
+        let switchables: Vec<(usize, &SidebarItem)> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_switchable())
+            .collect();
+        if switchables.is_empty() {
+            return None;
+        }
+        let current_pos = switchables.iter().position(|(_, item)| {
+            matches!(
+                item,
+                SidebarItem::WindowEntry {
+                    is_current_win: true,
+                    ..
+                }
+            )
+        });
+        let next_pos = match current_pos {
+            Some(pos) => {
+                if forward {
+                    (pos + 1) % switchables.len()
+                } else {
+                    (pos + switchables.len() - 1) % switchables.len()
+                }
+            }
+            None => 0,
+        };
+        Some(*switchables[next_pos].1)
+    }
+
+    /// Reorders the currently selected item by `delta` (`-1` = up, `+1` = down)
+    /// and keeps `selected_index` tracking that item.
+    pub fn reorder_selected_by(
+        &mut self,
+        delta: isize,
+        viewport_height: usize,
+    ) -> ReorderOutcome {
+        let Some(item) = self.selected_item() else {
+            return ReorderOutcome::NoChange;
+        };
+        let key = item.key();
+        let outcome = self.model.reorder_item_by(&item, delta);
+        if outcome != ReorderOutcome::NoChange
+            && let Some(k) = key
+            && let Some(new_idx) = self.model.index_of_key(k)
+        {
+            self.selected_index = new_idx;
+            self.ensure_visible(new_idx, viewport_height);
+        }
+        outcome
+    }
+
+    /// Reorders the currently active Neovim window (when sidebar is not focused) by `delta`.
+    pub fn reorder_active_by(
+        &mut self,
+        delta: isize,
+        viewport_height: usize,
+    ) -> ReorderOutcome {
+        let Some(idx) = self.model.index_of_current_win() else {
+            return ReorderOutcome::NoChange;
+        };
+        self.selected_index = idx;
+        self.reorder_selected_by(delta, viewport_height)
+    }
+
+    /// Reorders the item at screen row `start_row` to the position of `target_row` (drag-and-drop).
+    pub fn reorder_by_rows(
+        &mut self,
+        start_row: u16,
+        target_row: u16,
+        viewport_height: usize,
+    ) -> ReorderOutcome {
+        let Some((_, src_item)) = self.item_at_row(start_row) else {
+            return ReorderOutcome::NoChange;
+        };
+        let Some((_, dst_item)) = self.item_at_row(target_row) else {
+            return ReorderOutcome::NoChange;
+        };
+        let key = src_item.key();
+        let outcome = self.model.reorder_item_to(&src_item, &dst_item);
+        if outcome != ReorderOutcome::NoChange
+            && let Some(k) = key
+            && let Some(new_idx) = self.model.index_of_key(k)
+        {
+            self.selected_index = new_idx;
+            self.ensure_visible(new_idx, viewport_height);
+        }
+        outcome
     }
 }

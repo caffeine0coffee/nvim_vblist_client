@@ -11,6 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use crate::config::ThemeColors;
+use crate::input::Focus;
+use crate::input::mouse::SidebarDragPreview;
 use crate::nvim::grid::{CursorShape, GridState};
 use crate::sidebar::SidebarState;
 use self::nvim_view::NvimView;
@@ -19,9 +21,17 @@ use self::sidebar_view::SidebarView;
 /// Renders the entire TUI frame:
 /// `[ Left: Sidebar | 1-col Border | Right: Neovim Grid ]` when visible,
 /// or full-width Neovim Grid when hidden.
-pub fn render(frame: &mut Frame, grid: &GridState, sidebar: &SidebarState, theme: &ThemeColors) {
+pub fn render(
+    frame: &mut Frame,
+    grid: &GridState,
+    sidebar: &SidebarState,
+    focus: Focus,
+    drag_preview: Option<SidebarDragPreview>,
+    theme: &ThemeColors,
+) {
     let area = frame.area();
     let eff_sidebar_w = sidebar.effective_width(area.width);
+    let sidebar_focused = focus == Focus::Sidebar;
 
     let nvim_area = if eff_sidebar_w > 0 && area.width > eff_sidebar_w + 1 {
         let sidebar_area = Rect::new(area.x, area.y, eff_sidebar_w, area.height);
@@ -29,10 +39,18 @@ pub fn render(frame: &mut Frame, grid: &GridState, sidebar: &SidebarState, theme
         let nvim_x = border_x + 1;
         let nvim_w = area.width - eff_sidebar_w - 1;
 
-        frame.render_widget(SidebarView::new(sidebar, theme), sidebar_area);
+        frame.render_widget(
+            SidebarView::new(sidebar, theme, sidebar_focused, drag_preview),
+            sidebar_area,
+        );
 
         // Draw 1-column vertical divider between sidebar and Neovim grid.
-        let border_style = Style::default().fg(theme.border).bg(theme.background);
+        let border_fg = if sidebar_focused {
+            theme.tab_header_fg
+        } else {
+            theme.border
+        };
+        let border_style = Style::default().fg(border_fg).bg(theme.background);
         let buf = frame.buffer_mut();
         for y in area.y..area.y + area.height {
             if let Some(cell) = buf.cell_mut((border_x, y)) {
@@ -48,7 +66,7 @@ pub fn render(frame: &mut Frame, grid: &GridState, sidebar: &SidebarState, theme
 
     frame.render_widget(NvimView::new(grid), nvim_area);
 
-    if !grid.busy && nvim_area.width > 0 && nvim_area.height > 0 {
+    if focus == Focus::Neovim && !grid.busy && nvim_area.width > 0 && nvim_area.height > 0 {
         let cx = nvim_area.x + (grid.cursor_col as u16).min(nvim_area.width.saturating_sub(1));
         let cy = nvim_area.y + (grid.cursor_row as u16).min(nvim_area.height.saturating_sub(1));
         frame.set_cursor_position((cx, cy));

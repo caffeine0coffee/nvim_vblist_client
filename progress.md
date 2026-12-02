@@ -9,7 +9,7 @@
 - **Phase 0: 設計・ドキュメント整備** — 完了
 - **Phase 1: 最小動作プロトタイプ** — 完了
 - **Phase 2: 垂直タブバー基盤** — 完了
-- **Phase 3: インタラクション** — 未着手
+- **Phase 3: インタラクション** — 完了
 - **Phase 4: リッチ表示・仕上げ** — 未着手
 
 ---
@@ -36,11 +36,11 @@
 - [x] 左サイドバー＋境界線＋右Neovimグリッドのレイアウト描画
 
 ### Phase 3: インタラクション
-- [ ] マウスイベント処理（クリック切替、中クリック/×で閉じる、ホイールスクロール）
-- [ ] 境界ドラッグによるサイドバー幅リサイズ（`nvim_ui_try_resize` デバウンス付き）
-- [ ] マウス座標変換による Neovim 側 `nvim_input_mouse` 転送
-- [ ] ドラッグ＆ドロップによる順序変更（Tabpage は `:tabmove` 同期、Window/Hidden Buffers はクライアント側順序管理）
-- [ ] Neovim 側 `:Sidebar*` コマンド連携とサイドバーフォーカス時のキーボード操作（`j/k/J/K/Enter/d/Esc`）
+- [x] マウスイベント処理（クリック切替、中クリック/×で閉じる、ホイールスクロール）
+- [x] 境界ドラッグによるサイドバー幅リサイズ（`nvim_ui_try_resize` デバウンス付き）
+- [x] マウス座標変換による Neovim 側 `nvim_input_mouse` 転送
+- [x] ドラッグ＆ドロップによる順序変更（Tabpage は `:tabmove` 同期、Window/Hidden Buffers はクライアント側順序管理）
+- [x] Neovim 側 `:Sidebar*` コマンド連携とサイドバーフォーカス時のキーボード操作（`j/k/J/K/Enter/d/Esc`）
 
 ### Phase 4: リッチ表示・仕上げ
 - [ ] LSP 診断カウント（Error / Warn）の表示
@@ -70,3 +70,12 @@
   - `src/sidebar/model.rs` / `src/sidebar/mod.rs` を実装（Tabpage→Window ツリー、Hidden Buffers 自動抽出、クライアント側カスタム順序マージ、サイドバー有効幅・Neovim 領域幅計算）。
   - `src/ui/sidebar_view.rs` / `src/ui/mod.rs` / `src/app.rs` を更新し、左サイドバー＋1列境界線＋右 Neovim グリッド（カーソルオフセット・リサイズ連携・`:SidebarToggle` 応答）を実装。
   - 全 12 テスト（`bridge.lua` 注入による実 Neovim 2タブ3ウィンドウ＋Hidden Buffer＋`:SidebarToggle` 統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
+- **Phase 3 実装完了 & `README.md` 作成**:
+  - `src/main.rs` で `EnableMouseCapture` / `DisableMouseCapture` を有効化（パニック・終了時の復元含む）。
+  - `src/input/mouse.rs` を新設し、サイドバー（左クリック切替・右端 `×` クリック閉じ・中クリック閉じ・ホイールスクロール・ドラッグ＆ドロップ）、境界線ドラッグリサイズ、Neovim 側 `nvim_input_mouse` 座標変換を実装。
+  - `src/input/mod.rs` にサイドバーフォーカス時のキーボードルーティング（`j/k/↓/↑`, `J/K`, `Enter`, `d/x`, `Esc/q`）を実装。
+  - `src/sidebar/model.rs` / `src/sidebar/mod.rs` に選択・スクロール・幅リサイズ・巡回切替・ステップ/D&D 順序変更ロジックを追加。
+  - `src/nvim/mod.rs` / `src/nvim/bridge.lua` に `input_mouse`, `select_tab/window/buffer`, `close_tab/window/buffer`, `move_tab`（`:tabmove` 同期＋即時状態再送）を追加。
+  - `src/ui/sidebar_view.rs` / `src/ui/mod.rs` / `src/app.rs` を更新し、フォーカス時の選択ハイライト・境界線強調・D&D プレビュー・右端 `×` 表示・全 `:Sidebar*` コマンド連携を実装。
+  - `README.md` を作成し、プロジェクト概要・特徴・インストール方法・操作方法・設定例を記載。
+  - 全 18 テスト（実 Neovim での `:tabmove` 同期・切替・閉じ・マウス転送統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。

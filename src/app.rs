@@ -10,11 +10,13 @@ use ratatui::backend::CrosstermBackend;
 use tokio::time::{Instant, Sleep};
 
 use crate::config::Config;
-use crate::input::{Focus, InputAction, route_key_event};
+use crate::input::mouse::{MouseAction, MouseHandler};
+use crate::input::{Focus, InputAction, SidebarKeyAction, route_key_event};
 use crate::nvim::NvimSession;
 use crate::nvim::grid::GridState;
 use crate::nvim::rpc::RpcNotification;
 use crate::sidebar::SidebarState;
+use crate::sidebar::model::{ReorderOutcome, SidebarItem};
 use crate::ui::{self, CursorStyleState};
 
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(20);
@@ -35,7 +37,8 @@ pub async fn run(
 
     let (mut nvim, mut notify_rx) = NvimSession::spawn(nvim_args)?;
     let mut grid = GridState::new(initial_nvim_width as usize, term_height as usize);
-    let focus = Focus::Neovim;
+    let mut focus = Focus::Neovim;
+    let mut mouse_handler = MouseHandler::default();
     let mut last_cursor_style: Option<CursorStyleState> = None;
 
     nvim.ui_attach(initial_nvim_width, term_height).await?;
@@ -56,12 +59,111 @@ pub async fn run(
         let mut needs_draw = false;
 
         tokio::select! {
-            // 1. Terminal input & resize events
+            // 1. Terminal input, mouse & resize events
             maybe_ev = term_events.next() => {
                 match maybe_ev {
                     Some(Ok(Event::Key(key))) => {
-                        if let InputAction::NvimInput(keys) = route_key_event(focus, key) {
-                            let _ = nvim.input(&keys);
+                        match route_key_event(focus, key) {
+                            InputAction::NvimInput(keys) => {
+                                let _ = nvim.input(&keys);
+                            }
+                            InputAction::Sidebar(action) => {
+                                if handle_sidebar_key(
+                                    action,
+                                    &mut sidebar,
+                                    &mut focus,
+                                    &nvim,
+                                    term_height as usize,
+                                ) {
+                                    needs_draw = true;
+                                }
+                            }
+                            InputAction::None => {}
+                        }
+                    }
+                    Some(Ok(Event::Mouse(mouse))) => {
+                        let eff_w = sidebar.effective_width(term_width);
+                        match mouse_handler.handle_event(mouse, eff_w) {
+                            MouseAction::None => {}
+                            MouseAction::NvimMouse {
+                                button,
+                                action,
+                                modifier,
+                                row,
+                                col,
+                                focus_nvim,
+                            } => {
+                                if focus_nvim && focus != Focus::Neovim {
+                                    focus = Focus::Neovim;
+                                    needs_draw = true;
+                                }
+                                let _ = nvim.input_mouse(button, action, &modifier, 0, row, col);
+                            }
+                            MouseAction::ResizeSidebar {
+                                new_width,
+                                finished,
+                            } => {
+                                let changed = sidebar.set_width(new_width, term_width);
+                                if changed {
+                                    needs_draw = true;
+                                }
+                                if finished {
+                                    pending_resize = None;
+                                    resize_timer = None;
+                                    let nvim_cols = sidebar.nvim_width(term_width);
+                                    let _ = nvim.ui_try_resize(nvim_cols, term_height);
+                                } else if changed {
+                                    pending_resize = Some((term_width, term_height));
+                                    resize_timer = Some(Box::pin(tokio::time::sleep_until(
+                                        Instant::now() + RESIZE_DEBOUNCE,
+                                    )));
+                                }
+                            }
+                            MouseAction::SidebarClick {
+                                row,
+                                is_close_button,
+                            } => {
+                                if let Some((idx, item)) = sidebar.item_at_row(row) {
+                                    if is_close_button {
+                                        close_sidebar_item(&item, &nvim);
+                                    } else if item.is_selectable() {
+                                        sidebar.selected_index = idx;
+                                        activate_sidebar_item(&item, &nvim);
+                                        focus = Focus::Neovim;
+                                        needs_draw = true;
+                                    }
+                                }
+                            }
+                            MouseAction::SidebarMiddleClick { row } => {
+                                if let Some((_, item)) = sidebar.item_at_row(row) {
+                                    close_sidebar_item(&item, &nvim);
+                                }
+                            }
+                            MouseAction::SidebarScroll { up, lines } => {
+                                let changed = if up {
+                                    sidebar.scroll_up(lines)
+                                } else {
+                                    sidebar.scroll_down(lines, term_height as usize)
+                                };
+                                if changed {
+                                    needs_draw = true;
+                                }
+                            }
+                            MouseAction::SidebarDragUpdate => {
+                                needs_draw = true;
+                            }
+                            MouseAction::SidebarDrop {
+                                start_row,
+                                target_row,
+                            } => {
+                                let outcome = sidebar.reorder_by_rows(
+                                    start_row,
+                                    target_row,
+                                    term_height as usize,
+                                );
+                                apply_reorder_outcome(outcome, &nvim);
+                                needs_draw = true;
+                            }
                         }
                     }
                     Some(Ok(Event::Paste(text))) => {
@@ -73,6 +175,7 @@ pub async fn run(
                     Some(Ok(Event::Resize(cols, rows))) => {
                         term_width = cols.max(1);
                         term_height = rows.max(1);
+                        sidebar.clamp_scroll(term_height as usize);
                         pending_resize = Some((term_width, term_height));
                         resize_timer = Some(Box::pin(tokio::time::sleep_until(
                             Instant::now() + RESIZE_DEBOUNCE,
@@ -92,6 +195,8 @@ pub async fn run(
                             notif,
                             &mut grid,
                             &mut sidebar,
+                            &mut focus,
+                            &mut mouse_handler,
                             &nvim,
                             term_width,
                             term_height,
@@ -104,6 +209,8 @@ pub async fn run(
                                 more,
                                 &mut grid,
                                 &mut sidebar,
+                                &mut focus,
+                                &mut mouse_handler,
                                 &nvim,
                                 term_width,
                                 term_height,
@@ -153,7 +260,10 @@ pub async fn run(
         }
 
         if needs_draw {
-            terminal.draw(|frame| ui::render(frame, &grid, &sidebar, &theme))?;
+            let drag_preview = mouse_handler.sidebar_drag_preview();
+            terminal.draw(|frame| {
+                ui::render(frame, &grid, &sidebar, focus, drag_preview, &theme)
+            })?;
             ui::sync_cursor_style(terminal.backend_mut(), &grid, &mut last_cursor_style)?;
         }
     }
@@ -162,30 +272,171 @@ pub async fn run(
     Ok(())
 }
 
+fn handle_sidebar_key(
+    action: SidebarKeyAction,
+    sidebar: &mut SidebarState,
+    focus: &mut Focus,
+    nvim: &NvimSession,
+    viewport_height: usize,
+) -> bool {
+    match action {
+        SidebarKeyAction::MoveDown => sidebar.select_next(viewport_height),
+        SidebarKeyAction::MoveUp => sidebar.select_prev(viewport_height),
+        SidebarKeyAction::ReorderDown => {
+            let outcome = sidebar.reorder_selected_by(1, viewport_height);
+            apply_reorder_outcome(outcome, nvim);
+            outcome != ReorderOutcome::NoChange
+        }
+        SidebarKeyAction::ReorderUp => {
+            let outcome = sidebar.reorder_selected_by(-1, viewport_height);
+            apply_reorder_outcome(outcome, nvim);
+            outcome != ReorderOutcome::NoChange
+        }
+        SidebarKeyAction::Activate => {
+            if let Some(item) = sidebar.selected_item() {
+                activate_sidebar_item(&item, nvim);
+            }
+            *focus = Focus::Neovim;
+            true
+        }
+        SidebarKeyAction::Close => {
+            if let Some(item) = sidebar.selected_item() {
+                close_sidebar_item(&item, nvim);
+            }
+            true
+        }
+        SidebarKeyAction::FocusNvim => {
+            *focus = Focus::Neovim;
+            true
+        }
+    }
+}
+
+fn activate_sidebar_item(item: &SidebarItem, nvim: &NvimSession) {
+    match *item {
+        SidebarItem::TabHeader { tab_id, .. } => {
+            let _ = nvim.select_tab(tab_id);
+        }
+        SidebarItem::WindowEntry { win_id, .. } => {
+            let _ = nvim.select_window(win_id);
+        }
+        SidebarItem::HiddenBufferEntry { buf_id } => {
+            let _ = nvim.select_buffer(buf_id);
+        }
+        SidebarItem::HiddenHeader { .. } => {}
+    }
+}
+
+fn close_sidebar_item(item: &SidebarItem, nvim: &NvimSession) {
+    match *item {
+        SidebarItem::TabHeader { tab_id, .. } => {
+            let _ = nvim.close_tab(tab_id);
+        }
+        SidebarItem::WindowEntry { win_id, .. } => {
+            let _ = nvim.close_window(win_id);
+        }
+        SidebarItem::HiddenBufferEntry { buf_id } => {
+            let _ = nvim.close_buffer(buf_id);
+        }
+        SidebarItem::HiddenHeader { .. } => {}
+    }
+}
+
+fn apply_reorder_outcome(outcome: ReorderOutcome, nvim: &NvimSession) {
+    if let ReorderOutcome::TabMoved { tab_id, delta } = outcome {
+        let _ = nvim.move_tab(tab_id, delta);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_rpc_notification(
     notif: RpcNotification,
     grid: &mut GridState,
     sidebar: &mut SidebarState,
+    focus: &mut Focus,
+    mouse_handler: &mut MouseHandler,
     nvim: &NvimSession,
     term_width: u16,
     term_height: u16,
 ) -> bool {
     match notif.method.as_str() {
         "redraw" => grid.handle_redraw(&notif.params),
-        "sidebar:state" => notif
-            .params
-            .first()
-            .is_some_and(|val| sidebar.model.apply_snapshot_value(val)),
-        "sidebar:cmd" => {
-            if let Some(cmd) = notif.params.first().and_then(|v| v.as_str())
-                && cmd == "toggle"
-            {
-                sidebar.toggle();
-                let nvim_cols = sidebar.nvim_width(term_width);
-                let _ = nvim.ui_try_resize(nvim_cols, term_height);
-                return true;
+        "sidebar:state" => {
+            let updated = notif
+                .params
+                .first()
+                .is_some_and(|val| sidebar.model.apply_snapshot_value(val));
+            if updated {
+                sidebar.clamp_selection(term_height as usize);
             }
-            false
+            updated
+        }
+        "sidebar:cmd" => {
+            let Some(cmd) = notif.params.first().and_then(|v| v.as_str()) else {
+                return false;
+            };
+            let vh = term_height as usize;
+            match cmd {
+                "toggle" => {
+                    sidebar.toggle();
+                    if !sidebar.visible {
+                        *focus = Focus::Neovim;
+                        mouse_handler.cancel_drag();
+                    }
+                    let nvim_cols = sidebar.nvim_width(term_width);
+                    let _ = nvim.ui_try_resize(nvim_cols, term_height);
+                    true
+                }
+                "focus" => {
+                    if !sidebar.visible {
+                        sidebar.visible = true;
+                        let nvim_cols = sidebar.nvim_width(term_width);
+                        let _ = nvim.ui_try_resize(nvim_cols, term_height);
+                    }
+                    sidebar.sync_selection_to_current(vh);
+                    *focus = Focus::Sidebar;
+                    true
+                }
+                "focus_nvim" => {
+                    if *focus != Focus::Neovim {
+                        *focus = Focus::Neovim;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "next" => {
+                    if let Some(item) = sidebar.cycle_switchable_item(true) {
+                        activate_sidebar_item(&item, nvim);
+                    }
+                    true
+                }
+                "prev" => {
+                    if let Some(item) = sidebar.cycle_switchable_item(false) {
+                        activate_sidebar_item(&item, nvim);
+                    }
+                    true
+                }
+                "move_up" => {
+                    let outcome = if *focus == Focus::Sidebar {
+                        sidebar.reorder_selected_by(-1, vh)
+                    } else {
+                        sidebar.reorder_active_by(-1, vh)
+                    };
+                    apply_reorder_outcome(outcome, nvim);
+                    outcome != ReorderOutcome::NoChange
+                }
+                "move_down" => {
+                    let outcome = if *focus == Focus::Sidebar {
+                        sidebar.reorder_selected_by(1, vh)
+                    } else {
+                        sidebar.reorder_active_by(1, vh)
+                    };
+                    apply_reorder_outcome(outcome, nvim);
+                    outcome != ReorderOutcome::NoChange
+                }
+                _ => false,
+            }
         }
         _ => false,
     }

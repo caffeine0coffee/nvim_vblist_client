@@ -5,6 +5,7 @@ use ratatui::widgets::Widget;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::config::ThemeColors;
+use crate::input::mouse::{CLOSE_BUTTON_MIN_WIDTH, SidebarDragPreview};
 use crate::sidebar::SidebarState;
 use crate::sidebar::model::SidebarItem;
 
@@ -12,11 +13,23 @@ use crate::sidebar::model::SidebarItem;
 pub struct SidebarView<'a> {
     sidebar: &'a SidebarState,
     theme: &'a ThemeColors,
+    focused: bool,
+    drag_preview: Option<SidebarDragPreview>,
 }
 
 impl<'a> SidebarView<'a> {
-    pub fn new(sidebar: &'a SidebarState, theme: &'a ThemeColors) -> Self {
-        Self { sidebar, theme }
+    pub fn new(
+        sidebar: &'a SidebarState,
+        theme: &'a ThemeColors,
+        focused: bool,
+        drag_preview: Option<SidebarDragPreview>,
+    ) -> Self {
+        Self {
+            sidebar,
+            theme,
+            focused,
+            drag_preview,
+        }
     }
 }
 
@@ -43,25 +56,55 @@ impl Widget for SidebarView<'_> {
         let items = self.sidebar.model.items();
         let start = self.sidebar.scroll_offset.min(items.len());
         let width = area.width as usize;
+        let show_close = area.width >= CLOSE_BUTTON_MIN_WIDTH;
 
         for (row_offset, item) in items[start..].iter().take(area.height as usize).enumerate() {
             let y = area.y + row_offset as u16;
+            let abs_index = start + row_offset;
+            let is_selected = self.focused && abs_index == self.sidebar.selected_index;
+            let is_drag_target = self
+                .drag_preview
+                .is_some_and(|p| p.current_row == row_offset as u16 && p.start_row != p.current_row);
+            let is_drag_source = self
+                .drag_preview
+                .is_some_and(|p| p.start_row == row_offset as u16);
+
             match item {
                 SidebarItem::TabHeader {
                     tab_nr, is_current, ..
                 } => {
-                    let fg = if *is_current {
+                    let bg = if is_selected || is_drag_target {
+                        self.theme.active_bg
+                    } else {
+                        self.theme.background
+                    };
+                    let fg = if is_selected {
+                        self.theme.active_fg
+                    } else if *is_current {
                         self.theme.tab_header_fg
                     } else {
                         self.theme.inactive_fg
                     };
-                    let style = Style::default()
-                        .fg(fg)
-                        .bg(self.theme.background)
-                        .add_modifier(Modifier::BOLD);
+                    let mut style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+                    if is_drag_target {
+                        style = style.add_modifier(Modifier::UNDERLINED);
+                    }
+                    if is_drag_source {
+                        style = style.add_modifier(Modifier::DIM);
+                    }
+                    if is_selected || is_drag_target {
+                        fill_row_bg(buf, area.x, y, area.width, style);
+                    }
+
+                    let close_w = if show_close { 2 } else { 0 };
                     let label = format!(" ▼ Tab {}", tab_nr);
-                    let truncated = truncate_to_width(&label, width);
+                    let truncated = truncate_to_width(&label, width.saturating_sub(close_w));
                     buf.set_string(area.x, y, &truncated, style);
+
+                    if show_close {
+                        let close_style = Style::default().fg(self.theme.border).bg(bg);
+                        buf.set_string(area.x + area.width - 1, y, "×", close_style);
+                    }
                 }
 
                 SidebarItem::WindowEntry {
@@ -70,31 +113,39 @@ impl Widget for SidebarView<'_> {
                     is_active_in_tab,
                     ..
                 } => {
-                    let bg = if *is_current_win {
+                    let highlight_row = *is_current_win || is_selected || is_drag_target;
+                    let bg = if highlight_row {
                         self.theme.active_bg
                     } else {
                         self.theme.background
                     };
-                    let fg = if *is_current_win || *is_active_in_tab {
+                    let fg = if *is_current_win || *is_active_in_tab || is_selected {
                         self.theme.active_fg
                     } else {
                         self.theme.inactive_fg
                     };
                     let mut style = Style::default().fg(fg).bg(bg);
-                    if *is_current_win {
+                    if *is_current_win || is_selected {
                         style = style.add_modifier(Modifier::BOLD);
                     }
-
-                    // Fill row background when highlighted.
-                    if *is_current_win {
-                        for x in area.x..area.x + area.width {
-                            if let Some(cell) = buf.cell_mut((x, y)) {
-                                cell.set_style(style);
-                            }
-                        }
+                    if is_drag_target {
+                        style = style.add_modifier(Modifier::UNDERLINED);
+                    }
+                    if is_drag_source {
+                        style = style.add_modifier(Modifier::DIM);
                     }
 
-                    let prefix = if *is_current_win { " ▸ " } else { "   " };
+                    if highlight_row {
+                        fill_row_bg(buf, area.x, y, area.width, style);
+                    }
+
+                    let prefix = if is_selected {
+                        " ▸ "
+                    } else if *is_current_win {
+                        " • "
+                    } else {
+                        "   "
+                    };
                     let (name, modified) = match self.sidebar.model.buffer(*buf_id) {
                         Some(b) => (b.display_name(), b.modified),
                         None => (format!("[Buf {}]", buf_id), false),
@@ -108,8 +159,10 @@ impl Widget for SidebarView<'_> {
                         prefix,
                         &name,
                         modified,
+                        show_close,
                         style,
                         Style::default().fg(self.theme.modified_fg).bg(bg),
+                        Style::default().fg(self.theme.border).bg(bg),
                     );
                 }
 
@@ -124,9 +177,32 @@ impl Widget for SidebarView<'_> {
                 }
 
                 SidebarItem::HiddenBufferEntry { buf_id } => {
-                    let style = Style::default()
-                        .fg(self.theme.inactive_fg)
-                        .bg(self.theme.background);
+                    let highlight_row = is_selected || is_drag_target;
+                    let bg = if highlight_row {
+                        self.theme.active_bg
+                    } else {
+                        self.theme.background
+                    };
+                    let fg = if is_selected {
+                        self.theme.active_fg
+                    } else {
+                        self.theme.inactive_fg
+                    };
+                    let mut style = Style::default().fg(fg).bg(bg);
+                    if is_selected {
+                        style = style.add_modifier(Modifier::BOLD);
+                    }
+                    if is_drag_target {
+                        style = style.add_modifier(Modifier::UNDERLINED);
+                    }
+                    if is_drag_source {
+                        style = style.add_modifier(Modifier::DIM);
+                    }
+                    if highlight_row {
+                        fill_row_bg(buf, area.x, y, area.width, style);
+                    }
+
+                    let prefix = if is_selected { " ▸ " } else { "   " };
                     let (name, modified) = match self.sidebar.model.buffer(*buf_id) {
                         Some(b) => (b.display_name(), b.modified),
                         None => (format!("[Buf {}]", buf_id), false),
@@ -137,16 +213,24 @@ impl Widget for SidebarView<'_> {
                         area.x,
                         y,
                         width,
-                        "   ",
+                        prefix,
                         &name,
                         modified,
+                        show_close,
                         style,
-                        Style::default()
-                            .fg(self.theme.modified_fg)
-                            .bg(self.theme.background),
+                        Style::default().fg(self.theme.modified_fg).bg(bg),
+                        Style::default().fg(self.theme.border).bg(bg),
                     );
                 }
             }
+        }
+    }
+}
+
+fn fill_row_bg(buf: &mut Buffer, x: u16, y: u16, width: u16, style: Style) {
+    for col in x..x + width {
+        if let Some(cell) = buf.cell_mut((col, y)) {
+            cell.set_style(style);
         }
     }
 }
@@ -160,12 +244,15 @@ fn render_buffer_row(
     prefix: &str,
     name: &str,
     modified: bool,
+    show_close: bool,
     text_style: Style,
     mod_style: Style,
+    close_style: Style,
 ) {
     let prefix_w = UnicodeWidthStr::width(prefix);
-    let mod_suffix = if modified { " ●" } else { "" };
+    let close_w = if show_close { 2 } else { 0 };
     let mod_w = if modified { 2 } else { 0 };
+    let right_w = close_w + mod_w;
 
     if width <= prefix_w {
         let p = truncate_to_width(prefix, width);
@@ -175,14 +262,19 @@ fn render_buffer_row(
 
     buf.set_string(x, y, prefix, text_style);
 
-    let avail_for_name = width.saturating_sub(prefix_w + mod_w);
+    let avail_for_name = width.saturating_sub(prefix_w + right_w);
     let truncated_name = truncate_to_width(name, avail_for_name);
     let name_w = UnicodeWidthStr::width(truncated_name.as_str());
     buf.set_string(x + prefix_w as u16, y, &truncated_name, text_style);
 
-    if modified && prefix_w + name_w + mod_w <= width {
-        let mod_x = x + (width - mod_w) as u16;
-        buf.set_string(mod_x, y, mod_suffix, mod_style);
+    if modified && prefix_w + name_w + right_w <= width {
+        let mod_x = x + (width - right_w) as u16;
+        buf.set_string(mod_x, y, " ●", mod_style);
+    }
+
+    if show_close && width >= 2 {
+        let close_x = x + (width - 1) as u16;
+        buf.set_string(close_x, y, "×", close_style);
     }
 }
 

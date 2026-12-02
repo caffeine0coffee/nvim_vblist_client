@@ -151,5 +151,8 @@ for cmd_name, action in pairs(commands) do
   end, {})
 end
 
+-- Expose immediate state refresh for client-initiated operations (e.g. :tabmove).
+_G.__nvim_vblist_emit_state = emit_state
+
 -- Push initial state immediately upon injection.
 emit_state()
