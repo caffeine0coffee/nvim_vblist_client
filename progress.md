@@ -91,3 +91,5 @@
   - `src/sidebar/mod.rs` / `src/config.rs` / `src/app.rs` を更新し、`show_icons` / `show_git_status` / `show_diagnostics` 設定および `diag_*` / `git_*` テーマ色を有効化、初回 `cwd` 取得・`DirChanged`・`sidebar:git_refresh` に連動して非同期 Git ステータスを更新するよう統合。
   - `src/ui/sidebar_view.rs` を更新し、Nerd Font アイコン・控えめ色での親ディレクトリ補完・右寄せ優先度付きバッジ（LSP 診断 `E`/`W`・Git 状態 `M`/`A`/`?`・未保存 `●`・閉じる `×`）の描画を実装。
   - `blueprint.md` / `README.md` を最新仕様へ更新し、全 24 テスト（実 Git リポジトリ照会テストおよび実 Neovim での `vim.diagnostic.set` 通知・`sidebar:git_refresh` 統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
+- **環境変数 `NVIM_VBLIST_CLIENT=1` の付与**:
+  - `src/nvim/mod.rs` の `NvimSession::spawn` で `nvim --embed` 子プロセスへ `NVIM_VBLIST_CLIENT=1` を設定し、`init.lua` 内から `vim.env.NVIM_VBLIST_CLIENT == "1"` で通常 `nvim` との分岐ができるように対応（統合テスト・`blueprint.md`・`README.md` 更新済み）。

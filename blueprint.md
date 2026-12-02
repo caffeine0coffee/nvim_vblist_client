@@ -26,7 +26,7 @@
 | **順序変更・永続化** | クライアント側で Tabpage ごとのバッファ所属・表示順序を管理（Neovim のウィンドウ分割レイアウトは壊さない）。タブページの並べ替えのみ `:tabmove` と同期。v1 はセッション内メモリ保持（cwd 単位の永続化は将来拡張） |
 | **外部連携** | プラグイン非依存。LSP 診断は Neovim 標準 API (`vim.diagnostic.get()`)、Git 状態は Rust 側で非同期 `git status --porcelain` を実行 |
 | **テーマ・設定** | 配色・アイコン・幅などはすべてクライアント側の TOML 設定ファイル（`~/.config/nvim_vblist_client/config.toml`）で一元管理（Neovim カラースキームには追従しない） |
-| **CLI起動仕様** | `nvim_vblist_client [nvim引数...]` で `nvim --embed` に引数を透過パススルー |
+| **CLI起動仕様** | `nvim_vblist_client [nvim引数...]` で `nvim --embed` に引数を透過パススルー（子プロセスへ環境変数 `NVIM_VBLIST_CLIENT=1` を付与） |
 
 ---
 

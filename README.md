@@ -98,13 +98,17 @@ nvim_vblist_client -O file1.rs file2.rs
 | `:SidebarMoveUp` | アクティブ（または選択中）の項目を1つ上へ並べ替え |
 | `:SidebarMoveDown` | アクティブ（または選択中）の項目を1つ下へ並べ替え |
 
-**`init.lua` でのキーマップ例：**
+**`init.lua` でのキーマップ例（通常 `nvim` との分岐）：**
+
+`nvim_vblist_client` 経由で起動された Neovim には環境変数 `NVIM_VBLIST_CLIENT=1` が自動設定されるため、`init.lua` 内で安全に分岐できます。
 
 ```lua
-vim.keymap.set("n", "<leader>e", "<cmd>SidebarToggle<CR>", { desc = "Toggle vertical buffer list" })
-vim.keymap.set("n", "<leader>b", "<cmd>SidebarFocus<CR>", { desc = "Focus vertical buffer list" })
-vim.keymap.set("n", "<Tab>", "<cmd>SidebarNext<CR>", { desc = "Next buffer in sidebar" })
-vim.keymap.set("n", "<S-Tab>", "<cmd>SidebarPrev<CR>", { desc = "Prev buffer in sidebar" })
+if vim.env.NVIM_VBLIST_CLIENT == "1" then
+  vim.keymap.set("n", "<leader>e", "<cmd>SidebarToggle<CR>", { desc = "Toggle vertical buffer list" })
+  vim.keymap.set("n", "<leader>b", "<cmd>SidebarFocus<CR>", { desc = "Focus vertical buffer list" })
+  vim.keymap.set("n", "<Tab>", "<cmd>SidebarNext<CR>", { desc = "Next buffer in sidebar" })
+  vim.keymap.set("n", "<S-Tab>", "<cmd>SidebarPrev<CR>", { desc = "Prev buffer in sidebar" })
+end
 ```
 
 ### サイドバーフォーカス時のキー操作

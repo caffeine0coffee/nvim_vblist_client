@@ -21,6 +21,7 @@ impl NvimSession {
         let mut cmd = Command::new("nvim");
         cmd.arg("--embed")
             .args(args)
+            .env("NVIM_VBLIST_CLIENT", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -653,6 +654,17 @@ mod tests {
         let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
         nvim.ui_attach(80, 24).await.expect("nvim_ui_attach");
         nvim.inject_bridge().await.expect("inject bridge.lua");
+
+        // Verify NVIM_VBLIST_CLIENT=1 is exposed to init.lua / Lua runtime.
+        let env_val = nvim
+            .rpc()
+            .request(
+                "nvim_exec_lua",
+                vec![Value::from("return vim.env.NVIM_VBLIST_CLIENT"), Value::Array(vec![])],
+            )
+            .await
+            .expect("query vim.env.NVIM_VBLIST_CLIENT");
+        assert_eq!(env_val.as_str(), Some("1"));
 
         let mut model = crate::sidebar::model::SidebarModel::default();
 
