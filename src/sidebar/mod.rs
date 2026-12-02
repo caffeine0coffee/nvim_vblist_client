@@ -145,9 +145,9 @@ impl SidebarState {
         self.clamp_scroll(viewport_height);
     }
 
-    /// Moves `selected_index` to the currently active Neovim window (if present).
+    /// Moves `selected_index` to the currently active Neovim buffer (if present).
     pub fn sync_selection_to_current(&mut self, viewport_height: usize) {
-        if let Some(idx) = self.model.index_of_current_win() {
+        if let Some(idx) = self.model.index_of_current_item() {
             self.selected_index = idx;
             self.ensure_visible(idx, viewport_height);
         } else {
@@ -193,18 +193,18 @@ impl SidebarState {
     /// Returns the currently selected `SidebarItem`, if valid.
     pub fn selected_item(&self) -> Option<SidebarItem> {
         let items = self.model.items();
-        items.get(self.selected_index).cloned()
+        items.get(self.selected_index).copied()
     }
 
     /// Maps a 0-based screen row within the sidebar to `(flattened_index, SidebarItem)`.
     pub fn item_at_row(&self, row: u16) -> Option<(usize, SidebarItem)> {
         let idx = self.scroll_offset + row as usize;
         let items = self.model.items();
-        items.get(idx).cloned().map(|item| (idx, item))
+        items.get(idx).copied().map(|item| (idx, item))
     }
 
-    /// Returns the next or previous switchable item (`WindowEntry` / `HiddenBufferEntry`)
-    /// relative to the currently active window, wrapping around.
+    /// Returns the next or previous switchable `BufferEntry` relative to the currently
+    /// active buffer, wrapping around.
     pub fn cycle_switchable_item(&self, forward: bool) -> Option<SidebarItem> {
         let items = self.model.items();
         let switchables: Vec<(usize, &SidebarItem)> = items
@@ -218,8 +218,8 @@ impl SidebarState {
         let current_pos = switchables.iter().position(|(_, item)| {
             matches!(
                 item,
-                SidebarItem::WindowEntry {
-                    is_current_win: true,
+                SidebarItem::BufferEntry {
+                    is_current: true,
                     ..
                 }
             )
@@ -250,8 +250,7 @@ impl SidebarState {
         let key = item.key();
         let outcome = self.model.reorder_item_by(&item, delta);
         if outcome != ReorderOutcome::NoChange
-            && let Some(k) = key
-            && let Some(new_idx) = self.model.index_of_key(k)
+            && let Some(new_idx) = self.model.index_of_key(key)
         {
             self.selected_index = new_idx;
             self.ensure_visible(new_idx, viewport_height);
@@ -259,13 +258,13 @@ impl SidebarState {
         outcome
     }
 
-    /// Reorders the currently active Neovim window (when sidebar is not focused) by `delta`.
+    /// Reorders the currently active Neovim buffer (when sidebar is not focused) by `delta`.
     pub fn reorder_active_by(
         &mut self,
         delta: isize,
         viewport_height: usize,
     ) -> ReorderOutcome {
-        let Some(idx) = self.model.index_of_current_win() else {
+        let Some(idx) = self.model.index_of_current_item() else {
             return ReorderOutcome::NoChange;
         };
         self.selected_index = idx;
@@ -285,11 +284,16 @@ impl SidebarState {
         let Some((_, dst_item)) = self.item_at_row(target_row) else {
             return ReorderOutcome::NoChange;
         };
-        let key = src_item.key();
+        let dest_key = match (src_item, dst_item) {
+            (
+                SidebarItem::BufferEntry { buf_id, .. },
+                SidebarItem::TabHeader { tab_id, .. } | SidebarItem::BufferEntry { tab_id, .. },
+            ) => model::SidebarItemKey::Buffer { tab_id, buf_id },
+            _ => src_item.key(),
+        };
         let outcome = self.model.reorder_item_to(&src_item, &dst_item);
         if outcome != ReorderOutcome::NoChange
-            && let Some(k) = key
-            && let Some(new_idx) = self.model.index_of_key(k)
+            && let Some(new_idx) = self.model.index_of_key(dest_key)
         {
             self.selected_index = new_idx;
             self.ensure_visible(new_idx, viewport_height);

@@ -20,10 +20,10 @@
 | **アプリ形態** | 既存ターミナル上で動作する TUI ラッパー |
 | **Neovimホスト方式** | `nvim --embed` + Neovim UI プロトコル（`ext_linegrid = true`, `ext_tabline = true`、その他 `ext_*` は `false`） |
 | **実装言語・スタック** | Rust（`crossterm` + `ratatui` + `tokio` + msgpack-rpc / `rmpv`） |
-| **垂直タブバー構造** | Neovim の実ウィンドウ構造をそのままツリー表示（`Tabpage → 表示中ウィンドウのバッファ`）＋ どのウィンドウにも表示されていない `buflisted` バッファを別セクション（`Hidden Buffers`）に集約 |
+| **垂直タブバー構造** | Tabpage ごとにその Tabpage に属する通常バッファを紐づけてツリー表示（Chrome の垂直タブバー方式）。ウィンドウに表示中でないバッファも同一 Tabpage の通常アイテムとして保持。`buflisted == false` / `buftype != ""` / Neo-tree 等のプラグイン系バッファは自動除外 |
 | **表示情報** | ファイル名（同名重複時は親ディレクトリ補完）、変更マーク (`●`)、Nerd Font アイコン、LSP 診断数（Error/Warn）、Git 変更状態 |
-| **操作方式** | マウス操作（クリック切替・中クリック/×で閉じる・ドラッグ並替・スクロール・境界ドラッグ幅変更）＋ Neovim 側 RPC コマンド連携（`:SidebarFocus` 等を `init.lua` から自由にキーバインド可能）。サイドバーフォーカス時は `j/k/J/K/Enter/d/Esc` で操作 |
-| **順序変更・永続化** | クライアント側で表示順序を管理（Neovim のウィンドウ分割レイアウトは壊さない）。タブページの並べ替えのみ `:tabmove` と同期。v1 はセッション内メモリ保持（cwd 単位の永続化は将来拡張） |
+| **操作方式** | マウス操作（クリック切替・中クリック/×で閉じる・ドラッグ並替＆タブ間移動・スクロール・境界ドラッグ幅変更）＋ Neovim 側 RPC コマンド連携（`:SidebarFocus` 等を `init.lua` から自由にキーバインド可能）。サイドバーフォーカス時は `j/k/J/K/Enter/d/Esc` で操作 |
+| **順序変更・永続化** | クライアント側で Tabpage ごとのバッファ所属・表示順序を管理（Neovim のウィンドウ分割レイアウトは壊さない）。タブページの並べ替えのみ `:tabmove` と同期。v1 はセッション内メモリ保持（cwd 単位の永続化は将来拡張） |
 | **外部連携** | プラグイン非依存。LSP 診断は Neovim 標準 API (`vim.diagnostic.get()`)、Git 状態は Rust 側で非同期 `git status --porcelain` を実行 |
 | **テーマ・設定** | 配色・アイコン・幅などはすべてクライアント側の TOML 設定ファイル（`~/.config/nvim_vblist_client/config.toml`）で一元管理（Neovim カラースキームには追従しない） |
 | **CLI起動仕様** | `nvim_vblist_client [nvim引数...]` で `nvim --embed` に引数を透過パススルー |
@@ -115,14 +115,15 @@ src/
   - 実行時は `vim.rpcnotify(chan, "sidebar:cmd", ...)` を送信するのみ。ユーザーは `init.lua` から自由にキーマップ可能。
 
 ### 5.3 ツリー構造とカスタム順序管理（`src/sidebar/model.rs`）
+- **プラグイン・特殊バッファの除外**: `bridge.lua` で `buflisted == true` かつ `buftype == ""` かつ既知のプラグイン系 `filetype`（`neo-tree`, `NvimTree`, `qf`, `help`, `TelescopePrompt`, `Trouble` 等）以外のみを収集。
 - **Tabpage 層**: Tabpage ID の表示順を管理。サイドバーで並べ替えた際は `:tabmove` を Neovim へ発行して同期する。
-- **Tabpage 内ウィンドウ層**: 各 Tabpage ごとに `win_id` の表示順リストを保持。新規は末尾追加、閉じたものは除去。順序変更はクライアント表示順のみ更新し、Neovim の分割レイアウトは維持。
-- **Hidden Buffers 層**: `buflisted == true` かつどの Tabpage のウィンドウにも表示されていないバッファを抽出。`buf_id` の表示順リストをクライアント側で保持し、自由に並べ替え可能。
+- **Tabpage 単位のバッファ層（Chrome 垂直タブバー方式）**: 各 Tabpage ごとに所属する `buf_id` の表示順リスト（`tab_buffers`）をクライアント側で保持。その Tabpage で開かれたバッファは別ファイルへ切り替えた後も同じ Tabpage 配下に残り続け、同一 Tabpage 内の並べ替えや別 Tabpage へのドラッグ移動が可能。選択時は既に表示中のウィンドウがあればフォーカス移動、なければ通常エディタウィンドウで開く。
 
 ### 5.4 入力ルーティング & マウス座標変換
 - **キーボード**:
+  - 端末が Kitty Keyboard Protocol に対応している場合、起動時に `PushKeyboardEnhancementFlags(DISAMBIGUATE_ESCAPE_CODES)` を有効化し（終了・パニック時に復元）、`Ctrl+Shift+<key>` 等を識別可能にする。
   - `Focus == Neovim`: `crossterm::event::KeyEvent` を Neovim キー表記へ変換して `nvim_input` 送信。
-  - `Focus == Sidebar`: `j`/`k`（移動）、`J`/`K`（並べ替え）、`Enter`（切替＋Neovimへフォーカス戻し）、`d`（バッファ/ウィンドウ閉じ）、`Esc`/`q`（Neovimへフォーカス戻し）。
+  - `Focus == Sidebar`: `j`/`k`（移動）、`J`/`K`（並べ替え）、`Enter`（切替＋Neovimへフォーカス戻し）、`d`/`x`（タブ/バッファ閉じ）、`Esc`/`q`（Neovimへフォーカス戻し）。
 - **マウス**:
   - `col < sidebar_width`: サイドバー操作（左クリック切替、中クリック閉じ、ドラッグ並替、ホイールスクロール）。
   - `col == sidebar_width`: 境界ドラッグで `sidebar_width` をリサイズし `nvim_ui_try_resize` を発行。

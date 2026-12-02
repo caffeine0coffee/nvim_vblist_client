@@ -79,3 +79,8 @@
   - `src/ui/sidebar_view.rs` / `src/ui/mod.rs` / `src/app.rs` を更新し、フォーカス時の選択ハイライト・境界線強調・D&D プレビュー・右端 `×` 表示・全 `:Sidebar*` コマンド連携を実装。
   - `README.md` を作成し、プロジェクト概要・特徴・インストール方法・操作方法・設定例を記載。
   - 全 18 テスト（実 Neovim での `:tabmove` 同期・切替・閉じ・マウス転送統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
+- **実機フィードバック対応（Ctrl+Shift 送信修正・プラグインバッファ除外・Tabpage 単位バッファリスト化）**:
+  - `src/main.rs` に Kitty Keyboard Protocol（`PushKeyboardEnhancementFlags(DISAMBIGUATE_ESCAPE_CODES)` / `PopKeyboardEnhancementFlags`）を追加し、`src/input/keymap.rs` の `Ctrl+Shift` / `Alt+Shift` 表記変換を全キー種別（英字・大文字・数字・記号・Space）に対応。
+  - `src/nvim/bridge.lua` に `is_user_buffer` フィルタを導入し、`buflisted == false` / `buftype != ""` / Neo-tree 等のプラグイン系バッファを除外。
+  - `src/sidebar/model.rs` / `src/sidebar/mod.rs` / `src/ui/sidebar_view.rs` / `src/nvim/mod.rs` / `src/app.rs` を刷新し、`Hidden Buffers` セクションを廃止して Tabpage ごとに所属バッファを保持する Chrome 垂直タブバー方式へ変更（タブ内並べ替え・タブ間ドラッグ移動・エディタペインを潰さないバッファ切替・安全クローズ対応）。
+  - `blueprint.md` / `README.md` を最新仕様へ更新し、全 18 テストおよび `cargo clippy --all-targets -- -D warnings` のパスを確認。

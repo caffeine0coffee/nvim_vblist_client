@@ -107,25 +107,25 @@ impl Widget for SidebarView<'_> {
                     }
                 }
 
-                SidebarItem::WindowEntry {
+                SidebarItem::BufferEntry {
                     buf_id,
-                    is_current_win,
-                    is_active_in_tab,
+                    is_current,
+                    is_visible_in_tab,
                     ..
                 } => {
-                    let highlight_row = *is_current_win || is_selected || is_drag_target;
+                    let highlight_row = *is_current || is_selected || is_drag_target;
                     let bg = if highlight_row {
                         self.theme.active_bg
                     } else {
                         self.theme.background
                     };
-                    let fg = if *is_current_win || *is_active_in_tab || is_selected {
+                    let fg = if *is_current || *is_visible_in_tab || is_selected {
                         self.theme.active_fg
                     } else {
                         self.theme.inactive_fg
                     };
                     let mut style = Style::default().fg(fg).bg(bg);
-                    if *is_current_win || is_selected {
+                    if *is_current || is_selected {
                         style = style.add_modifier(Modifier::BOLD);
                     }
                     if is_drag_target {
@@ -141,68 +141,11 @@ impl Widget for SidebarView<'_> {
 
                     let prefix = if is_selected {
                         " ▸ "
-                    } else if *is_current_win {
+                    } else if *is_current {
                         " • "
                     } else {
                         "   "
                     };
-                    let (name, modified) = match self.sidebar.model.buffer(*buf_id) {
-                        Some(b) => (b.display_name(), b.modified),
-                        None => (format!("[Buf {}]", buf_id), false),
-                    };
-
-                    render_buffer_row(
-                        buf,
-                        area.x,
-                        y,
-                        width,
-                        prefix,
-                        &name,
-                        modified,
-                        show_close,
-                        style,
-                        Style::default().fg(self.theme.modified_fg).bg(bg),
-                        Style::default().fg(self.theme.border).bg(bg),
-                    );
-                }
-
-                SidebarItem::HiddenHeader { count } => {
-                    let style = Style::default()
-                        .fg(self.theme.border)
-                        .bg(self.theme.background)
-                        .add_modifier(Modifier::BOLD);
-                    let label = format!(" ── Hidden ({})", count);
-                    let truncated = truncate_to_width(&label, width);
-                    buf.set_string(area.x, y, &truncated, style);
-                }
-
-                SidebarItem::HiddenBufferEntry { buf_id } => {
-                    let highlight_row = is_selected || is_drag_target;
-                    let bg = if highlight_row {
-                        self.theme.active_bg
-                    } else {
-                        self.theme.background
-                    };
-                    let fg = if is_selected {
-                        self.theme.active_fg
-                    } else {
-                        self.theme.inactive_fg
-                    };
-                    let mut style = Style::default().fg(fg).bg(bg);
-                    if is_selected {
-                        style = style.add_modifier(Modifier::BOLD);
-                    }
-                    if is_drag_target {
-                        style = style.add_modifier(Modifier::UNDERLINED);
-                    }
-                    if is_drag_source {
-                        style = style.add_modifier(Modifier::DIM);
-                    }
-                    if highlight_row {
-                        fill_row_bg(buf, area.x, y, area.width, style);
-                    }
-
-                    let prefix = if is_selected { " ▸ " } else { "   " };
                     let (name, modified) = match self.sidebar.model.buffer(*buf_id) {
                         Some(b) => (b.display_name(), b.modified),
                         None => (format!("[Buf {}]", buf_id), false),

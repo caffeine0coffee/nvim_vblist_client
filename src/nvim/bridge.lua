@@ -9,6 +9,29 @@ local uv = vim.uv or vim.loop
 local state_timer = uv.new_timer()
 local DEBOUNCE_MS = 20
 
+local IGNORED_FILETYPES = {
+  ["neo-tree"] = true,
+  ["NvimTree"] = true,
+  ["oil"] = true,
+  ["qf"] = true,
+  ["help"] = true,
+  ["TelescopePrompt"] = true,
+  ["TelescopeResults"] = true,
+  ["Trouble"] = true,
+  ["trouble"] = true,
+  ["aerial"] = true,
+  ["undotree"] = true,
+  ["Outline"] = true,
+  ["alpha"] = true,
+  ["dashboard"] = true,
+  ["starter"] = true,
+  ["lazy"] = true,
+  ["mason"] = true,
+  ["noice"] = true,
+  ["notify"] = true,
+  ["toggleterm"] = true,
+}
+
 local function is_normal_window(win)
   local ok, cfg = pcall(vim.api.nvim_win_get_config, win)
   if not ok or type(cfg) ~= "table" then
@@ -17,13 +40,29 @@ local function is_normal_window(win)
   return (cfg.relative or "") == ""
 end
 
+local function is_user_buffer(buf)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  if not vim.bo[buf].buflisted then
+    return false
+  end
+  if (vim.bo[buf].buftype or "") ~= "" then
+    return false
+  end
+  local ft = vim.bo[buf].filetype or ""
+  if IGNORED_FILETYPES[ft] then
+    return false
+  end
+  return true
+end
+
 local function collect_state()
   local current_tab = vim.api.nvim_get_current_tabpage()
   local current_win = vim.api.nvim_get_current_win()
   local current_buf = vim.api.nvim_get_current_buf()
 
   local tabs = {}
-  local visible_bufs = {}
 
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
     local tab_nr = vim.api.nvim_tabpage_get_number(tab)
@@ -33,11 +72,12 @@ local function collect_state()
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
       if is_normal_window(win) then
         local buf = vim.api.nvim_win_get_buf(win)
-        visible_bufs[buf] = true
-        table.insert(windows, {
-          win_id = win,
-          buf_id = buf,
-        })
+        if is_user_buffer(buf) then
+          table.insert(windows, {
+            win_id = win,
+            buf_id = buf,
+          })
+        end
       end
     end
 
@@ -51,27 +91,24 @@ local function collect_state()
 
   local buffers = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_valid(buf) then
-      local listed = vim.bo[buf].buflisted
-      if listed or visible_bufs[buf] then
-        local diag_error = 0
-        local diag_warn = 0
-        if vim.diagnostic and vim.diagnostic.get then
-          diag_error = #vim.diagnostic.get(buf, { severity = vim.diagnostic.severity.ERROR })
-          diag_warn = #vim.diagnostic.get(buf, { severity = vim.diagnostic.severity.WARN })
-        end
-        table.insert(buffers, {
-          buf_id = buf,
-          name = vim.api.nvim_buf_get_name(buf),
-          modified = vim.bo[buf].modified,
-          readonly = vim.bo[buf].readonly,
-          filetype = vim.bo[buf].filetype or "",
-          buftype = vim.bo[buf].buftype or "",
-          listed = listed,
-          diag_error = diag_error,
-          diag_warn = diag_warn,
-        })
+    if is_user_buffer(buf) then
+      local diag_error = 0
+      local diag_warn = 0
+      if vim.diagnostic and vim.diagnostic.get then
+        diag_error = #vim.diagnostic.get(buf, { severity = vim.diagnostic.severity.ERROR })
+        diag_warn = #vim.diagnostic.get(buf, { severity = vim.diagnostic.severity.WARN })
       end
+      table.insert(buffers, {
+        buf_id = buf,
+        name = vim.api.nvim_buf_get_name(buf),
+        modified = vim.bo[buf].modified,
+        readonly = vim.bo[buf].readonly,
+        filetype = vim.bo[buf].filetype or "",
+        buftype = vim.bo[buf].buftype or "",
+        listed = true,
+        diag_error = diag_error,
+        diag_warn = diag_warn,
+      })
     end
   end
 

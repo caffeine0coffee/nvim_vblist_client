@@ -28,12 +28,14 @@ pub fn key_event_to_nvim_input(event: KeyEvent) -> Option<String> {
                 if alt {
                     out.push_str("M-");
                 }
-                if shift && (c.is_ascii_alphabetic() || c == ' ') {
+                let effective_shift = shift || c.is_ascii_uppercase();
+                if effective_shift {
                     out.push_str("S-");
                 }
                 match c {
                     '<' => out.push_str("LT"),
                     ' ' => out.push_str("Space"),
+                    _ if c.is_ascii_alphabetic() => out.push(c.to_ascii_lowercase()),
                     _ => out.push(c),
                 }
                 out.push('>');
@@ -127,6 +129,38 @@ mod tests {
         assert_eq!(
             key_event_to_nvim_input(key(KeyCode::Char(' '), KeyModifiers::CONTROL)),
             Some("<C-Space>".to_string())
+        );
+        assert_eq!(
+            key_event_to_nvim_input(key(
+                KeyCode::Char('p'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some("<C-S-p>".to_string())
+        );
+        assert_eq!(
+            key_event_to_nvim_input(key(
+                KeyCode::Char('P'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some("<C-S-p>".to_string())
+        );
+        assert_eq!(
+            key_event_to_nvim_input(key(KeyCode::Char('P'), KeyModifiers::CONTROL)),
+            Some("<C-S-p>".to_string())
+        );
+        assert_eq!(
+            key_event_to_nvim_input(key(
+                KeyCode::Char('1'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some("<C-S-1>".to_string())
+        );
+        assert_eq!(
+            key_event_to_nvim_input(key(
+                KeyCode::BackTab,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some("<C-S-Tab>".to_string())
         );
     }
 

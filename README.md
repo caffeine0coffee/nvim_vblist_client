@@ -11,14 +11,16 @@ Neovim 内部のウィンドウ管理システムとは独立してサイドバ�
 - **外部 TUI ラッパー方式（プラグイン非依存）**
   - `nvim --embed` + Neovim UI プロトコル（`ext_linegrid`, `ext_tabline`）で Neovim をホストします。
   - Neovim 側への外部プラグイン導入は不要で、起動時に軽量な Lua ブリッジを自動注入して状態をリアルタイム同期します。
-- **Tabpage → Window ツリー ＋ Hidden Buffers**
-  - Neovim の実際のタブページ・ウィンドウ構成をツリー表示しつつ、どのウィンドウにも表示されていない `buflisted` バッファを `Hidden` セクションに自動集約します。
+- **Tabpage 単位のバッファリスト（Chrome 垂直タブバー方式）**
+  - 各 Tabpage ごとにその Tabpage に属するバッファを紐づけて一覧表示します。別のファイルに切り替えても、開いていたバッファは同じ Tabpage のリストにそのまま残ります。
+  - `buflisted == false` や `buftype != ""`、Neo-tree / NvimTree / Telescope / Trouble / Quickfix などのプラグイン系特殊バッファは自動で非表示にします。
   - 未保存の変更マーク（`●`）を表示します。
 - **マウス ＆ キーボード操作**
   - 左クリックで切替、中クリックまたは行右端の `×` で閉じる、ホイールスクロールに対応。
   - 境界線のドラッグによるサイドバー幅リサイズ（デバウンス付き）。
-  - ドラッグ＆ドロップによる順序変更（タブページは `:tabmove` と同期、ウィンドウ／Hidden バッファは Neovim の分割レイアウトを壊さずクライアント側で表示順を保持）。
+  - ドラッグ＆ドロップによる順序変更（タブページは `:tabmove` と同期、バッファは同一タブ内の並べ替えや別タブへの移動が可能）。
   - Neovim 側ユーザーコマンド（`:SidebarFocus` 等）からサイドバーを操作でき、`init.lua` で自由にキーバインド可能。
+  - Kitty Keyboard Protocol 対応端末では `Ctrl+Shift+<key>` 等の修飾キーも Neovim へそのまま透過送信します。
 - **TOML による一元設定**
   - サイドバー幅・最小/最大幅・配色テーマを `~/.config/nvim_vblist_client/config.toml` でカスタマイズできます。
 
@@ -74,9 +76,9 @@ nvim_vblist_client -O file1.rs file2.rs
 
 | 領域 | 操作 | 動作 |
 | :--- | :--- | :--- |
-| サイドバー行 | 左クリック | タブ / ウィンドウ / バッファへ切替（Neovim にフォーカス戻し） |
-| サイドバー行 | 中クリック / 右端 `×` クリック | タブ / ウィンドウ / バッファを閉じる |
-| サイドバー行 | 左ドラッグ＆ドロップ | 同一グループ内で順序変更（タブは `:tabmove` と同期） |
+| サイドバー行 | 左クリック | タブ / バッファへ切替（Neovim にフォーカス戻し） |
+| サイドバー行 | 中クリック / 右端 `×` クリック | タブ / バッファを閉じる |
+| サイドバー行 | 左ドラッグ＆ドロップ | タブ内での並べ替え / 別タブへの移動（タブは `:tabmove` と同期） |
 | サイドバー領域 | ホイール上下 | サイドバーをスクロール |
 | 境界線 (`│`) | 左ドラッグ | サイドバー幅をリサイズ |
 | Neovim 領域 | クリック / ドラッグ / ホイール | 座標変換して Neovim へそのまま転送 |
@@ -90,8 +92,8 @@ nvim_vblist_client -O file1.rs file2.rs
 | `:SidebarToggle` | サイドバーの表示 / 非表示を切替 |
 | `:SidebarFocus` | サイドバーにキーボードフォーカスを移動（非表示なら開く） |
 | `:SidebarFocusNvim` | Neovim 側へフォーカスを戻す |
-| `:SidebarNext` | 次のウィンドウ / バッファへ切替 |
-| `:SidebarPrev` | 前のウィンドウ / バッファへ切替 |
+| `:SidebarNext` | 次のバッファへ切替 |
+| `:SidebarPrev` | 前のバッファへ切替 |
 | `:SidebarMoveUp` | アクティブ（または選択中）の項目を1つ上へ並べ替え |
 | `:SidebarMoveDown` | アクティブ（または選択中）の項目を1つ下へ並べ替え |
 
@@ -100,8 +102,8 @@ nvim_vblist_client -O file1.rs file2.rs
 ```lua
 vim.keymap.set("n", "<leader>e", "<cmd>SidebarToggle<CR>", { desc = "Toggle vertical buffer list" })
 vim.keymap.set("n", "<leader>b", "<cmd>SidebarFocus<CR>", { desc = "Focus vertical buffer list" })
-vim.keymap.set("n", "<Tab>", "<cmd>SidebarNext<CR>", { desc = "Next buffer/window in sidebar" })
-vim.keymap.set("n", "<S-Tab>", "<cmd>SidebarPrev<CR>", { desc = "Prev buffer/window in sidebar" })
+vim.keymap.set("n", "<Tab>", "<cmd>SidebarNext<CR>", { desc = "Next buffer in sidebar" })
+vim.keymap.set("n", "<S-Tab>", "<cmd>SidebarPrev<CR>", { desc = "Prev buffer in sidebar" })
 ```
 
 ### サイドバーフォーカス時のキー操作
@@ -114,8 +116,8 @@ vim.keymap.set("n", "<S-Tab>", "<cmd>SidebarPrev<CR>", { desc = "Prev buffer/win
 | `k` / `↑` | 選択カーソルを上へ移動 |
 | `J` | 選択中の項目を1つ下へ並べ替え（タブは `:tabmove +1`） |
 | `K` | 選択中の項目を1つ上へ並べ替え（タブは `:tabmove -1`） |
-| `Enter` | 選択中のタブ / ウィンドウ / バッファへ切替＋Neovim へフォーカス戻し |
-| `d` / `x` | 選択中のタブ / ウィンドウ / バッファを閉じる |
+| `Enter` | 選択中のタブ / バッファへ切替＋Neovim へフォーカス戻し |
+| `d` / `x` | 選択中のタブ / バッファを閉じる |
 | `Esc` / `q` | Neovim へフォーカス戻し |
 
 ---
@@ -154,6 +156,6 @@ git_untracked = "#94e2d5"
 ## ロードマップ
 
 - [x] **Phase 1**: `nvim --embed` 起動、`ext_linegrid` 描画、キーボード転送、リサイズ・安全な終了処理
-- [x] **Phase 2**: `bridge.lua` 自動注入、Tabpage→Window＋Hidden Buffers ツリー表示、TOML 設定読み込み
+- [x] **Phase 2**: `bridge.lua` 自動注入、Tabpage 単位の垂直バッファリスト表示、TOML 設定読み込み
 - [x] **Phase 3**: マウス操作・境界リサイズ・D&D 並べ替え、`:Sidebar*` コマンド＆キーボード操作、`:tabmove` 同期
 - [ ] **Phase 4**: LSP 診断カウント表示、非同期 Git ステータス、Nerd Font アイコン、重複ファイル名の親ディレクトリ補完

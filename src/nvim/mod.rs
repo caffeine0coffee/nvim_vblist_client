@@ -146,26 +146,55 @@ end
         self.exec_lua_notify(LUA, vec![Value::from(tab_id)])
     }
 
-    /// Switches Neovim's active window (and its parent tabpage) to `win_id` if valid.
-    pub fn select_window(&self, win_id: u64) -> Result<()> {
+    /// Switches Neovim to `tab_id` and displays/focuses `buf_id` in a normal editor window
+    /// (reusing a window already showing `buf_id`, or opening it in the tab's main editor window
+    /// without clobbering plugin sidebars like Neo-tree).
+    pub fn select_tab_buffer(&self, tab_id: u64, buf_id: u64) -> Result<()> {
         const LUA: &str = r#"
-local w = ...
-if vim.api.nvim_win_is_valid(w) then
-  pcall(vim.api.nvim_set_current_win, w)
+local t, b = ...
+if vim.api.nvim_tabpage_is_valid(t) then
+  pcall(vim.api.nvim_set_current_tabpage, t)
 end
-"#;
-        self.exec_lua_notify(LUA, vec![Value::from(win_id)])
-    }
+if not vim.api.nvim_buf_is_valid(b) then
+  return
+end
+local cur_tab = vim.api.nvim_get_current_tabpage()
+local wins = vim.api.nvim_tabpage_list_wins(cur_tab)
+local target_win = nil
+local fallback_win = nil
+local cur_win = vim.api.nvim_get_current_win()
 
-    /// Opens `buf_id` in Neovim's current window if valid.
-    pub fn select_buffer(&self, buf_id: u64) -> Result<()> {
-        const LUA: &str = r#"
-local b = ...
-if vim.api.nvim_buf_is_valid(b) then
+for _, w in ipairs(wins) do
+  local ok_cfg, cfg = pcall(vim.api.nvim_win_get_config, w)
+  if ok_cfg and (cfg.relative or "") == "" then
+    local wb = vim.api.nvim_win_get_buf(w)
+    if wb == b then
+      target_win = w
+      break
+    end
+    if (vim.bo[wb].buftype or "") == "" then
+      if w == cur_win then
+        fallback_win = w
+      elseif fallback_win == nil then
+        fallback_win = w
+      end
+    end
+  end
+end
+
+if target_win ~= nil then
+  pcall(vim.api.nvim_set_current_win, target_win)
+else
+  if fallback_win ~= nil then
+    pcall(vim.api.nvim_set_current_win, fallback_win)
+  end
   pcall(vim.api.nvim_set_current_buf, b)
 end
+if type(_G.__nvim_vblist_emit_state) == "function" then
+  _G.__nvim_vblist_emit_state()
+end
 "#;
-        self.exec_lua_notify(LUA, vec![Value::from(buf_id)])
+        self.exec_lua_notify(LUA, vec![Value::from(tab_id), Value::from(buf_id)])
     }
 
     /// Closes a tabpage safely (does nothing if it is the last remaining tabpage).
@@ -182,26 +211,42 @@ end
         self.exec_lua_notify(LUA, vec![Value::from(tab_id)])
     }
 
-    /// Closes a window safely (respects modified buffers and avoids closing the last window).
-    pub fn close_window(&self, win_id: u64) -> Result<()> {
+    /// Closes a buffer from a tabpage. If any window in `tab_id` is displaying `buf_id` and
+    /// `fallback_buf` is valid, switches that window to `fallback_buf` first so the editor pane
+    /// is preserved. Deletes the buffer in Neovim when `delete_in_nvim` is true.
+    pub fn close_tab_buffer(
+        &self,
+        tab_id: u64,
+        buf_id: u64,
+        fallback_buf: Option<u64>,
+        delete_in_nvim: bool,
+    ) -> Result<()> {
         const LUA: &str = r#"
-local w = ...
-if vim.api.nvim_win_is_valid(w) then
-  pcall(vim.api.nvim_win_close, w, false)
+local t, b, fb, del = ...
+if vim.api.nvim_tabpage_is_valid(t) and fb ~= 0 and vim.api.nvim_buf_is_valid(fb) then
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(t)) do
+    local ok_cfg, cfg = pcall(vim.api.nvim_win_get_config, w)
+    if ok_cfg and (cfg.relative or "") == "" and vim.api.nvim_win_get_buf(w) == b then
+      pcall(vim.api.nvim_win_set_buf, w, fb)
+    end
+  end
 end
-"#;
-        self.exec_lua_notify(LUA, vec![Value::from(win_id)])
-    }
-
-    /// Deletes a buffer safely (`:bdelete`, respecting unsaved changes).
-    pub fn close_buffer(&self, buf_id: u64) -> Result<()> {
-        const LUA: &str = r#"
-local b = ...
-if vim.api.nvim_buf_is_valid(b) then
+if del and vim.api.nvim_buf_is_valid(b) then
   pcall(vim.api.nvim_buf_delete, b, { force = false })
 end
+if type(_G.__nvim_vblist_emit_state) == "function" then
+  _G.__nvim_vblist_emit_state()
+end
 "#;
-        self.exec_lua_notify(LUA, vec![Value::from(buf_id)])
+        self.exec_lua_notify(
+            LUA,
+            vec![
+                Value::from(tab_id),
+                Value::from(buf_id),
+                Value::from(fallback_buf.unwrap_or(0)),
+                Value::from(delete_in_nvim),
+            ],
+        )
     }
 
     /// Reorders `tab_id` by `delta` positions (`-1` = up/left, `+1` = down/right) via `:tabmove`,
@@ -345,7 +390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bridge_lua_pushes_tabs_windows_hidden_buffers_and_commands() {
+    async fn bridge_lua_pushes_tab_scoped_buffers_filters_plugins_and_commands() {
         use crate::sidebar::model::{SidebarItem, SidebarModel};
 
         let args = vec!["--clean".to_string(), "-n".to_string()];
@@ -358,72 +403,77 @@ mod tests {
         let mut model = SidebarModel::default();
         let mut received_toggle = false;
 
-        // Open files across 2 tabs + 1 hidden buffer, then trigger :SidebarToggle
-        for cmd in [
-            "edit /tmp/vblist_foo.txt",
-            "vsplit /tmp/vblist_bar.txt",
-            "badd /tmp/vblist_hidden.txt",
-            "tabnew /tmp/vblist_tab2.txt",
-            "SidebarToggle",
-        ] {
+        // Helper to drain pending RPC notifications into `model`.
+        async fn drain(
+            notify_rx: &mut mpsc::UnboundedReceiver<RpcNotification>,
+            model: &mut SidebarModel,
+            received_toggle: &mut bool,
+            wait_ms: u64,
+        ) {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(40), notify_rx.recv()).await {
+                    Ok(Some(notif)) => match notif.method.as_str() {
+                        "sidebar:state" => {
+                            if let Some(val) = notif.params.first() {
+                                model.apply_snapshot_value(val);
+                            }
+                        }
+                        "sidebar:cmd"
+                            if notif.params.first().and_then(|v| v.as_str()) == Some("toggle") =>
+                        {
+                            *received_toggle = true;
+                        }
+                        _ => {}
+                    },
+                    Ok(None) => break,
+                    Err(_) => {}
+                }
+            }
+        }
+
+        // 1. Open foo.txt in Tab 1, then switch same window to bar.txt (foo.txt should remain in Tab 1).
+        nvim.rpc()
+            .request("nvim_command", vec![Value::from("edit /tmp/vblist_foo.txt")])
+            .await
+            .unwrap();
+        drain(&mut notify_rx, &mut model, &mut received_toggle, 120).await;
+
+        nvim.rpc()
+            .request("nvim_command", vec![Value::from("edit /tmp/vblist_bar.txt")])
+            .await
+            .unwrap();
+        drain(&mut notify_rx, &mut model, &mut received_toggle, 120).await;
+
+        // 2. Open a simulated Neo-tree plugin split (buftype=nofile, nobuflisted, filetype=neo-tree).
+        nvim.rpc()
+            .request(
+                "nvim_command",
+                vec![Value::from(
+                    "vnew | setlocal buftype=nofile nobuflisted filetype=neo-tree",
+                )],
+            )
+            .await
+            .unwrap();
+
+        // 3. Open Tab 2 with tab2.txt and trigger :SidebarToggle.
+        for cmd in ["tabnew /tmp/vblist_tab2.txt", "SidebarToggle"] {
             nvim.rpc()
                 .request("nvim_command", vec![Value::from(cmd)])
                 .await
-                .unwrap_or_else(|e| panic!("nvim_command `{}` failed: {}", cmd, e));
+                .unwrap();
         }
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tokio::time::Instant::now() < deadline {
-            let items = model.items();
-            let tab_count = items
-                .iter()
-                .filter(|i| matches!(i, SidebarItem::TabHeader { .. }))
-                .count();
-            let win_count = items
-                .iter()
-                .filter(|i| matches!(i, SidebarItem::WindowEntry { .. }))
-                .count();
-            let hidden_count = items
-                .iter()
-                .filter(|i| matches!(i, SidebarItem::HiddenBufferEntry { .. }))
-                .count();
-
-            if tab_count == 2 && win_count == 3 && hidden_count == 1 && received_toggle {
-                break;
-            }
-
-            match tokio::time::timeout(Duration::from_millis(200), notify_rx.recv()).await {
-                Ok(Some(notif)) => match notif.method.as_str() {
-                    "sidebar:state" => {
-                        if let Some(val) = notif.params.first() {
-                            model.apply_snapshot_value(val);
-                        }
-                    }
-                    "sidebar:cmd"
-                        if notif.params.first().and_then(|v| v.as_str()) == Some("toggle") =>
-                    {
-                        received_toggle = true;
-                    }
-                    _ => {}
-                },
-                Ok(None) => break,
-                Err(_) => {}
-            }
-        }
+        drain(&mut notify_rx, &mut model, &mut received_toggle, 250).await;
 
         let items = model.items();
         let tab_count = items
             .iter()
             .filter(|i| matches!(i, SidebarItem::TabHeader { .. }))
             .count();
-        let win_count = items
-            .iter()
-            .filter(|i| matches!(i, SidebarItem::WindowEntry { .. }))
-            .count();
-        let hidden_names: Vec<String> = items
+        let buf_names: Vec<String> = items
             .iter()
             .filter_map(|i| match i {
-                SidebarItem::HiddenBufferEntry { buf_id } => {
+                SidebarItem::BufferEntry { buf_id, .. } => {
                     model.buffer(*buf_id).map(|b| b.display_name())
                 }
                 _ => None,
@@ -431,8 +481,15 @@ mod tests {
             .collect();
 
         assert_eq!(tab_count, 2, "expected 2 tabs, items: {:?}", items);
-        assert_eq!(win_count, 3, "expected 3 windows across 2 tabs, items: {:?}", items);
-        assert_eq!(hidden_names, vec!["vblist_hidden.txt".to_string()]);
+        assert_eq!(
+            buf_names,
+            vec![
+                "vblist_foo.txt".to_string(),
+                "vblist_bar.txt".to_string(),
+                "vblist_tab2.txt".to_string(),
+            ],
+            "expected foo & bar in Tab 1, tab2 in Tab 2, and neo-tree excluded"
+        );
         assert!(received_toggle, "expected :SidebarToggle RPC notification");
 
         nvim.input(":qa!<CR>").unwrap();

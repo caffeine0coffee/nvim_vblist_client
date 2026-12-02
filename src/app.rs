@@ -125,7 +125,8 @@ pub async fn run(
                             } => {
                                 if let Some((idx, item)) = sidebar.item_at_row(row) {
                                     if is_close_button {
-                                        close_sidebar_item(&item, &nvim);
+                                        close_sidebar_item(&item, &mut sidebar, &nvim, term_height as usize);
+                                        needs_draw = true;
                                     } else if item.is_selectable() {
                                         sidebar.selected_index = idx;
                                         activate_sidebar_item(&item, &nvim);
@@ -136,7 +137,8 @@ pub async fn run(
                             }
                             MouseAction::SidebarMiddleClick { row } => {
                                 if let Some((_, item)) = sidebar.item_at_row(row) {
-                                    close_sidebar_item(&item, &nvim);
+                                    close_sidebar_item(&item, &mut sidebar, &nvim, term_height as usize);
+                                    needs_draw = true;
                                 }
                             }
                             MouseAction::SidebarScroll { up, lines } => {
@@ -301,7 +303,7 @@ fn handle_sidebar_key(
         }
         SidebarKeyAction::Close => {
             if let Some(item) = sidebar.selected_item() {
-                close_sidebar_item(&item, nvim);
+                close_sidebar_item(&item, sidebar, nvim, viewport_height);
             }
             true
         }
@@ -317,28 +319,27 @@ fn activate_sidebar_item(item: &SidebarItem, nvim: &NvimSession) {
         SidebarItem::TabHeader { tab_id, .. } => {
             let _ = nvim.select_tab(tab_id);
         }
-        SidebarItem::WindowEntry { win_id, .. } => {
-            let _ = nvim.select_window(win_id);
+        SidebarItem::BufferEntry { tab_id, buf_id, .. } => {
+            let _ = nvim.select_tab_buffer(tab_id, buf_id);
         }
-        SidebarItem::HiddenBufferEntry { buf_id } => {
-            let _ = nvim.select_buffer(buf_id);
-        }
-        SidebarItem::HiddenHeader { .. } => {}
     }
 }
 
-fn close_sidebar_item(item: &SidebarItem, nvim: &NvimSession) {
+fn close_sidebar_item(
+    item: &SidebarItem,
+    sidebar: &mut SidebarState,
+    nvim: &NvimSession,
+    viewport_height: usize,
+) {
     match *item {
         SidebarItem::TabHeader { tab_id, .. } => {
             let _ = nvim.close_tab(tab_id);
         }
-        SidebarItem::WindowEntry { win_id, .. } => {
-            let _ = nvim.close_window(win_id);
+        SidebarItem::BufferEntry { tab_id, buf_id, .. } => {
+            let plan = sidebar.model.remove_buffer_from_tab(tab_id, buf_id);
+            sidebar.clamp_selection(viewport_height);
+            let _ = nvim.close_tab_buffer(tab_id, buf_id, plan.fallback_buf, plan.delete_in_nvim);
         }
-        SidebarItem::HiddenBufferEntry { buf_id } => {
-            let _ = nvim.close_buffer(buf_id);
-        }
-        SidebarItem::HiddenHeader { .. } => {}
     }
 }
 
