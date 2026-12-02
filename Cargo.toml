@@ -1,0 +1,13 @@
+[package]
+name = "nvim_vblist_client"
+version = "0.1.0"
+edition = "2024"
+description = "A Neovim TUI client with an external vertical buffer list sidebar"
+
+[dependencies]
+anyhow = "1"
+crossterm = { version = "0.28", features = ["event-stream"] }
+futures = "0.3"
+ratatui = "0.29"
+rmpv = "1.3"
+tokio = { version = "1", features = ["full"] }

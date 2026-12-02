@@ -7,7 +7,7 @@
 ## 現在のフェーズ
 
 - **Phase 0: 設計・ドキュメント整備** — 完了
-- **Phase 1: 最小動作プロトタイプ** — 未着手
+- **Phase 1: 最小動作プロトタイプ** — 完了
 - **Phase 2: 垂直タブバー基盤** — 未着手
 - **Phase 3: インタラクション** — 未着手
 - **Phase 4: リッチ表示・仕上げ** — 未着手
@@ -23,11 +23,11 @@
 - [x] `GEMINI.md` 作成
 
 ### Phase 1: 最小動作プロトタイプ
-- [ ] Cargo プロジェクト初期化・依存クレート設定（`crossterm`, `ratatui`, `tokio`, `rmpv`, `serde`, `toml` 等）
-- [ ] `nvim --embed` 子プロセス起動と msgpack-rpc 通信基盤（stdio）実装
-- [ ] `ext_linegrid` + `ext_tabline` UI アタッチとグリッド描画（CJK全角文字・カーソル形状同期含む）
-- [ ] キーボード入力の `nvim_input` 転送
-- [ ] 端末リサイズ対応・パニック/終了時の端末状態復元
+- [x] Cargo プロジェクト初期化・依存クレート設定（`crossterm`, `ratatui`, `tokio`, `rmpv`, `anyhow`, `futures`）
+- [x] `nvim --embed` 子プロセス起動と msgpack-rpc 通信基盤（stdio）実装
+- [x] `ext_linegrid` + `ext_tabline` UI アタッチとグリッド描画（CJK全角文字・カーソル形状同期含む）
+- [x] キーボード入力の `nvim_input` 転送
+- [x] 端末リサイズ対応・パニック/終了時の端末状態復元
 
 ### Phase 2: 垂直タブバー基盤
 - [ ] `config.rs` 実装（TOML設定ファイル読み込み・デフォルト値）
@@ -55,3 +55,11 @@
 ### 2026-12-01
 - **設計完了**: 要件定義およびアプリケーション構成（Rust + `ratatui` + `crossterm` + `tokio` + `nvim --embed` UI プロトコル）を確定。
 - **ドキュメント作成**: `blueprint.md`、`progress.md`、`GEMINI.md` を作成。
+- **Phase 1 実装完了**:
+  - `Cargo.toml` / `.gitignore` を初期化し、Phase 1 依存クレートを設定。
+  - `src/nvim/rpc.rs`（stdio 上の非同期 msgpack-rpc リーダー/ライター）、`src/nvim/grid.rs`（`ext_linegrid` 状態管理・`hl_attr_define`・`default_colors_set`・`mode_info_set` / `mode_change`・CJK 継続セル対応）、`src/nvim/mod.rs`（`nvim --embed` 子プロセス管理・`nvim_ui_attach` / `nvim_ui_try_resize` / `nvim_input`）を実装。
+  - `src/input/keymap.rs` / `src/input/mod.rs`（`crossterm::event::KeyEvent` → Neovim キー表記変換・フォーカスルーティング基盤）を実装。
+  - `src/ui/nvim_view.rs` / `src/ui/mod.rs`（`ratatui` Buffer 転写・CJK 継続セル `set_skip(true)` 対応・カーソル位置/形状同期）を実装。
+  - `src/app.rs` / `src/main.rs`（`tokio::select!` メインループ・20ms リサイズデバウンス・Bracketed Paste 対応・パニックフック/RAII ガード/シグナルによる端末状態復元・CLI 引数透過パススルー）を実装。
+  - ユニットテストおよび実 `nvim --embed --clean` を用いた統合テスト（UI アタッチ・CJK 入力・リサイズ・`:q!` 終了）と `cargo clippy --all-targets -- -D warnings` の全パスを確認。
+- **運用ルール追記**: `GEMINI.md` に「実装完了後の commit / push」ルールを追加。
