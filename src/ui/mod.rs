@@ -1,4 +1,5 @@
 pub mod nvim_view;
+pub mod sidebar_view;
 
 use std::io::Write;
 
@@ -6,19 +7,50 @@ use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::queue;
 use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 
+use crate::config::ThemeColors;
 use crate::nvim::grid::{CursorShape, GridState};
+use crate::sidebar::SidebarState;
 use self::nvim_view::NvimView;
+use self::sidebar_view::SidebarView;
 
-/// Renders the entire TUI frame.
-/// In Phase 1, the Neovim grid occupies the full terminal area.
-pub fn render(frame: &mut Frame, grid: &GridState) {
+/// Renders the entire TUI frame:
+/// `[ Left: Sidebar | 1-col Border | Right: Neovim Grid ]` when visible,
+/// or full-width Neovim Grid when hidden.
+pub fn render(frame: &mut Frame, grid: &GridState, sidebar: &SidebarState, theme: &ThemeColors) {
     let area = frame.area();
-    frame.render_widget(NvimView::new(grid), area);
+    let eff_sidebar_w = sidebar.effective_width(area.width);
 
-    if !grid.busy && area.width > 0 && area.height > 0 {
-        let cx = area.x + (grid.cursor_col as u16).min(area.width.saturating_sub(1));
-        let cy = area.y + (grid.cursor_row as u16).min(area.height.saturating_sub(1));
+    let nvim_area = if eff_sidebar_w > 0 && area.width > eff_sidebar_w + 1 {
+        let sidebar_area = Rect::new(area.x, area.y, eff_sidebar_w, area.height);
+        let border_x = area.x + eff_sidebar_w;
+        let nvim_x = border_x + 1;
+        let nvim_w = area.width - eff_sidebar_w - 1;
+
+        frame.render_widget(SidebarView::new(sidebar, theme), sidebar_area);
+
+        // Draw 1-column vertical divider between sidebar and Neovim grid.
+        let border_style = Style::default().fg(theme.border).bg(theme.background);
+        let buf = frame.buffer_mut();
+        for y in area.y..area.y + area.height {
+            if let Some(cell) = buf.cell_mut((border_x, y)) {
+                cell.set_symbol("│");
+                cell.set_style(border_style);
+            }
+        }
+
+        Rect::new(nvim_x, area.y, nvim_w, area.height)
+    } else {
+        area
+    };
+
+    frame.render_widget(NvimView::new(grid), nvim_area);
+
+    if !grid.busy && nvim_area.width > 0 && nvim_area.height > 0 {
+        let cx = nvim_area.x + (grid.cursor_col as u16).min(nvim_area.width.saturating_sub(1));
+        let cy = nvim_area.y + (grid.cursor_row as u16).min(nvim_area.height.saturating_sub(1));
         frame.set_cursor_position((cx, cy));
     }
 }

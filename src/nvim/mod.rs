@@ -75,6 +75,35 @@ impl NvimSession {
         )
     }
 
+    /// Queries the client's RPC channel ID and injects `bridge.lua` into Neovim.
+    pub async fn inject_bridge(&self) -> Result<u64> {
+        let api_info = self
+            .rpc
+            .request("nvim_get_api_info", vec![])
+            .await
+            .context("nvim_get_api_info failed")?;
+
+        let channel_id = api_info
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_u64)
+            .context("unexpected nvim_get_api_info response format")?;
+
+        const BRIDGE_LUA: &str = include_str!("bridge.lua");
+        self.rpc
+            .request(
+                "nvim_exec_lua",
+                vec![
+                    Value::from(BRIDGE_LUA),
+                    Value::Array(vec![Value::from(channel_id)]),
+                ],
+            )
+            .await
+            .context("failed to inject bridge.lua via nvim_exec_lua")?;
+
+        Ok(channel_id)
+    }
+
     /// Sends key input in Neovim key notation via `nvim_input`.
     pub fn input(&self, keys: &str) -> Result<()> {
         if keys.is_empty() {
@@ -191,5 +220,99 @@ mod tests {
         })
         .await;
         assert!(closed.is_ok(), "expected Neovim to close RPC channel on :q!");
+    }
+
+    #[tokio::test]
+    async fn bridge_lua_pushes_tabs_windows_hidden_buffers_and_commands() {
+        use crate::sidebar::model::{SidebarItem, SidebarModel};
+
+        let args = vec!["--clean".to_string(), "-n".to_string()];
+        let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
+
+        nvim.ui_attach(60, 20).await.expect("ui_attach");
+        let chan = nvim.inject_bridge().await.expect("inject_bridge");
+        assert!(chan > 0);
+
+        let mut model = SidebarModel::default();
+        let mut received_toggle = false;
+
+        // Open files across 2 tabs + 1 hidden buffer, then trigger :SidebarToggle
+        for cmd in [
+            "edit /tmp/vblist_foo.txt",
+            "vsplit /tmp/vblist_bar.txt",
+            "badd /tmp/vblist_hidden.txt",
+            "tabnew /tmp/vblist_tab2.txt",
+            "SidebarToggle",
+        ] {
+            nvim.rpc()
+                .request("nvim_command", vec![Value::from(cmd)])
+                .await
+                .unwrap_or_else(|e| panic!("nvim_command `{}` failed: {}", cmd, e));
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let items = model.items();
+            let tab_count = items
+                .iter()
+                .filter(|i| matches!(i, SidebarItem::TabHeader { .. }))
+                .count();
+            let win_count = items
+                .iter()
+                .filter(|i| matches!(i, SidebarItem::WindowEntry { .. }))
+                .count();
+            let hidden_count = items
+                .iter()
+                .filter(|i| matches!(i, SidebarItem::HiddenBufferEntry { .. }))
+                .count();
+
+            if tab_count == 2 && win_count == 3 && hidden_count == 1 && received_toggle {
+                break;
+            }
+
+            match tokio::time::timeout(Duration::from_millis(200), notify_rx.recv()).await {
+                Ok(Some(notif)) => match notif.method.as_str() {
+                    "sidebar:state" => {
+                        if let Some(val) = notif.params.first() {
+                            model.apply_snapshot_value(val);
+                        }
+                    }
+                    "sidebar:cmd"
+                        if notif.params.first().and_then(|v| v.as_str()) == Some("toggle") =>
+                    {
+                        received_toggle = true;
+                    }
+                    _ => {}
+                },
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+
+        let items = model.items();
+        let tab_count = items
+            .iter()
+            .filter(|i| matches!(i, SidebarItem::TabHeader { .. }))
+            .count();
+        let win_count = items
+            .iter()
+            .filter(|i| matches!(i, SidebarItem::WindowEntry { .. }))
+            .count();
+        let hidden_names: Vec<String> = items
+            .iter()
+            .filter_map(|i| match i {
+                SidebarItem::HiddenBufferEntry { buf_id } => {
+                    model.buffer(*buf_id).map(|b| b.display_name())
+                }
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(tab_count, 2, "expected 2 tabs, items: {:?}", items);
+        assert_eq!(win_count, 3, "expected 3 windows across 2 tabs, items: {:?}", items);
+        assert_eq!(hidden_names, vec!["vblist_hidden.txt".to_string()]);
+        assert!(received_toggle, "expected :SidebarToggle RPC notification");
+
+        nvim.input(":qa!<CR>").unwrap();
     }
 }

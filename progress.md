@@ -8,7 +8,7 @@
 
 - **Phase 0: 設計・ドキュメント整備** — 完了
 - **Phase 1: 最小動作プロトタイプ** — 完了
-- **Phase 2: 垂直タブバー基盤** — 未着手
+- **Phase 2: 垂直タブバー基盤** — 完了
 - **Phase 3: インタラクション** — 未着手
 - **Phase 4: リッチ表示・仕上げ** — 未着手
 
@@ -30,10 +30,10 @@
 - [x] 端末リサイズ対応・パニック/終了時の端末状態復元
 
 ### Phase 2: 垂直タブバー基盤
-- [ ] `config.rs` 実装（TOML設定ファイル読み込み・デフォルト値）
-- [ ] `bridge.lua` 実装および起動時注入（状態スナップショット通知・デバウンス）
-- [ ] `sidebar/model.rs` 実装（Tabpage→Window ツリー＋Hidden Buffers 抽出・カスタム順序管理）
-- [ ] 左サイドバー＋境界線＋右Neovimグリッドのレイアウト描画
+- [x] `config.rs` 実装（TOML設定ファイル読み込み・デフォルト値）
+- [x] `bridge.lua` 実装および起動時注入（状態スナップショット通知・デバウンス）
+- [x] `sidebar/model.rs` 実装（Tabpage→Window ツリー＋Hidden Buffers 抽出・カスタム順序管理）
+- [x] 左サイドバー＋境界線＋右Neovimグリッドのレイアウト描画
 
 ### Phase 3: インタラクション
 - [ ] マウスイベント処理（クリック切替、中クリック/×で閉じる、ホイールスクロール）
@@ -63,3 +63,10 @@
   - `src/app.rs` / `src/main.rs`（`tokio::select!` メインループ・20ms リサイズデバウンス・Bracketed Paste 対応・パニックフック/RAII ガード/シグナルによる端末状態復元・CLI 引数透過パススルー）を実装。
   - ユニットテストおよび実 `nvim --embed --clean` を用いた統合テスト（UI アタッチ・CJK 入力・リサイズ・`:q!` 終了）と `cargo clippy --all-targets -- -D warnings` の全パスを確認。
 - **運用ルール追記**: `GEMINI.md` に「実装完了後の commit / push」ルールを追加。
+- **Phase 2 実装完了**:
+  - `Cargo.toml` に `serde`, `toml`, `unicode-width` を追加。
+  - `src/config.rs` を実装（`$XDG_CONFIG_HOME` / `~/.config/nvim_vblist_client/config.toml` 読み込み、デフォルト値、幅クランプ、`#RRGGBB` テーマ色変換）。
+  - `src/nvim/bridge.lua` と `NvimSession::inject_bridge()` を実装（`nvim_get_api_info` によるチャンネル ID 取得、`nvim_exec_lua` 注入、20ms デバウンス付き `sidebar:state` 通知、`sidebar:git_refresh` フック、`:Sidebar*` ユーザーコマンド登録）。
+  - `src/sidebar/model.rs` / `src/sidebar/mod.rs` を実装（Tabpage→Window ツリー、Hidden Buffers 自動抽出、クライアント側カスタム順序マージ、サイドバー有効幅・Neovim 領域幅計算）。
+  - `src/ui/sidebar_view.rs` / `src/ui/mod.rs` / `src/app.rs` を更新し、左サイドバー＋1列境界線＋右 Neovim グリッド（カーソルオフセット・リサイズ連携・`:SidebarToggle` 応答）を実装。
+  - 全 12 テスト（`bridge.lua` 注入による実 Neovim 2タブ3ウィンドウ＋Hidden Buffer＋`:SidebarToggle` 統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。

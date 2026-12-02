@@ -1,6 +1,8 @@
 mod app;
+mod config;
 mod input;
 mod nvim;
+mod sidebar;
 mod ui;
 
 use std::io::{self, Stdout, Write};
