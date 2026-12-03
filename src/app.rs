@@ -9,7 +9,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::time::{Instant, Sleep};
 
-use crate::config::Config;
+use crate::config::{ColorConfig, ColorSource, Config, NvimColorPalette, ThemeColors};
 use crate::input::mouse::{MouseAction, MouseHandler};
 use crate::input::{Focus, InputAction, SidebarKeyAction, route_key_event};
 use crate::nvim::NvimSession;
@@ -28,7 +28,7 @@ pub async fn run(
     nvim_args: &[String],
 ) -> Result<()> {
     let config = Config::load();
-    let theme = config.colors.to_theme();
+    let mut theme = config.colors.to_theme();
     let mut sidebar = SidebarState::from_config(&config.sidebar);
 
     let initial_size = terminal.size()?;
@@ -192,7 +192,7 @@ pub async fn run(
                 }
             }
 
-            // 2. Neovim RPC notifications (redraw, sidebar:state, sidebar:cmd, sidebar:git_refresh)
+            // 2. Neovim RPC notifications (redraw, sidebar:state, sidebar:colors, sidebar:cmd, sidebar:git_refresh)
             maybe_notif = notify_rx.recv() => {
                 match maybe_notif {
                     Some(notif) => {
@@ -205,6 +205,8 @@ pub async fn run(
                             &nvim,
                             &git_worker,
                             &mut last_git_cwd,
+                            &config.colors,
+                            &mut theme,
                             term_width,
                             term_height,
                         ) {
@@ -221,6 +223,8 @@ pub async fn run(
                                 &nvim,
                                 &git_worker,
                                 &mut last_git_cwd,
+                                &config.colors,
+                                &mut theme,
                                 term_width,
                                 term_height,
                             ) {
@@ -375,6 +379,8 @@ fn handle_rpc_notification(
     nvim: &NvimSession,
     git_worker: &GitWorkerHandle,
     last_git_cwd: &mut String,
+    color_config: &ColorConfig,
+    theme: &mut ThemeColors,
     term_width: u16,
     term_height: u16,
 ) -> bool {
@@ -396,6 +402,19 @@ fn handle_rpc_notification(
                 }
             }
             updated
+        }
+        "sidebar:colors" => {
+            if color_config.source == ColorSource::Nvim
+                && let Some(val) = notif.params.first()
+                && let Some(palette) = NvimColorPalette::from_rpc_value(val)
+            {
+                let new_theme = color_config.resolve_theme(Some(&palette));
+                if new_theme != *theme {
+                    *theme = new_theme;
+                    return true;
+                }
+            }
+            false
         }
         "sidebar:git_refresh" => {
             if sidebar.show_git_status {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ratatui::style::Color;
+use rmpv::Value;
 use serde::Deserialize;
 
 /// Root client configuration loaded from `~/.config/nvim_vblist_client/config.toml`.
@@ -37,44 +38,113 @@ impl Default for SidebarConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct ColorConfig {
-    pub background: String,
-    pub border: String,
-    pub tab_header_fg: String,
-    pub active_bg: String,
-    pub active_fg: String,
-    pub inactive_fg: String,
-    pub modified_fg: String,
-    pub diag_error: String,
-    pub diag_warn: String,
-    pub git_modified: String,
-    pub git_added: String,
-    pub git_untracked: String,
+/// Strategy for resolving sidebar colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorSource {
+    /// Follow the active Neovim colorscheme automatically, allowing per-key overrides in `config.toml`.
+    #[default]
+    Nvim,
+    /// Use only `config.toml` values (falling back to built-in Catppuccin Mocha defaults).
+    Config,
 }
 
-impl Default for ColorConfig {
-    fn default() -> Self {
-        Self {
-            background: "#1e1e2e".to_string(),
-            border: "#45475a".to_string(),
-            tab_header_fg: "#89b4fa".to_string(),
-            active_bg: "#313244".to_string(),
-            active_fg: "#cdd6f4".to_string(),
-            inactive_fg: "#a6adc8".to_string(),
-            modified_fg: "#f9e2af".to_string(),
-            diag_error: "#f38ba8".to_string(),
-            diag_warn: "#fab387".to_string(),
-            git_modified: "#f9e2af".to_string(),
-            git_added: "#a6e3a1".to_string(),
-            git_untracked: "#94e2d5".to_string(),
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ColorConfig {
+    pub source: ColorSource,
+    pub background: Option<String>,
+    pub border: Option<String>,
+    pub tab_header_fg: Option<String>,
+    pub active_bg: Option<String>,
+    pub active_fg: Option<String>,
+    pub inactive_fg: Option<String>,
+    pub modified_fg: Option<String>,
+    pub diag_error: Option<String>,
+    pub diag_warn: Option<String>,
+    pub git_modified: Option<String>,
+    pub git_added: Option<String>,
+    pub git_untracked: Option<String>,
+}
+
+/// Colors dynamically extracted from the active Neovim colorscheme via `sidebar:colors`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NvimColorPalette {
+    pub background: Option<Color>,
+    pub border: Option<Color>,
+    pub tab_header_fg: Option<Color>,
+    pub active_bg: Option<Color>,
+    pub active_fg: Option<Color>,
+    pub inactive_fg: Option<Color>,
+    pub modified_fg: Option<Color>,
+    pub diag_error: Option<Color>,
+    pub diag_warn: Option<Color>,
+    pub git_modified: Option<Color>,
+    pub git_added: Option<Color>,
+    pub git_untracked: Option<Color>,
+}
+
+impl NvimColorPalette {
+    /// Parses a `sidebar:colors` msgpack map emitted by `bridge.lua`.
+    pub fn from_rpc_value(val: &Value) -> Option<Self> {
+        let map = val.as_map()?;
+        let mut palette = Self::default();
+        for (k, v) in map {
+            let Some(key) = k.as_str() else {
+                continue;
+            };
+            let parsed = parse_rpc_color(v);
+            match key {
+                "background" => palette.background = parsed,
+                "border" => palette.border = parsed,
+                "tab_header_fg" => palette.tab_header_fg = parsed,
+                "active_bg" => palette.active_bg = parsed,
+                "active_fg" => palette.active_fg = parsed,
+                "inactive_fg" => palette.inactive_fg = parsed,
+                "modified_fg" => palette.modified_fg = parsed,
+                "diag_error" => palette.diag_error = parsed,
+                "diag_warn" => palette.diag_warn = parsed,
+                "git_modified" => palette.git_modified = parsed,
+                "git_added" => palette.git_added = parsed,
+                "git_untracked" => palette.git_untracked = parsed,
+                _ => {}
+            }
         }
+        Some(palette)
     }
 }
 
-/// Pre-parsed ratatui `Color` palette derived from `ColorConfig`.
-#[derive(Debug, Clone, Copy)]
+fn parse_rpc_color(val: &Value) -> Option<Color> {
+    let map = val.as_map()?;
+    let mut kind: Option<&str> = None;
+    let mut num: Option<u64> = None;
+    for (k, v) in map {
+        match k.as_str() {
+            Some("kind") => kind = v.as_str(),
+            Some("value") => num = v.as_u64(),
+            _ => {}
+        }
+    }
+    match kind? {
+        "rgb" => {
+            let rgb = num? as u32;
+            Some(Color::Rgb(
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+            ))
+        }
+        "indexed" => {
+            let idx = num?;
+            u8::try_from(idx).ok().map(Color::Indexed)
+        }
+        "reset" => Some(Color::Reset),
+        _ => None,
+    }
+}
+
+/// Pre-parsed ratatui `Color` palette derived from `ColorConfig` and optional Neovim colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeColors {
     pub background: Color,
     pub border: Color,
@@ -90,35 +160,91 @@ pub struct ThemeColors {
     pub git_untracked: Color,
 }
 
-impl ColorConfig {
-    pub fn to_theme(&self) -> ThemeColors {
-        let def = ColorConfig::default();
-        ThemeColors {
-            background: parse_hex_color(&self.background)
-                .unwrap_or_else(|| parse_hex_color(&def.background).unwrap()),
-            border: parse_hex_color(&self.border)
-                .unwrap_or_else(|| parse_hex_color(&def.border).unwrap()),
-            tab_header_fg: parse_hex_color(&self.tab_header_fg)
-                .unwrap_or_else(|| parse_hex_color(&def.tab_header_fg).unwrap()),
-            active_bg: parse_hex_color(&self.active_bg)
-                .unwrap_or_else(|| parse_hex_color(&def.active_bg).unwrap()),
-            active_fg: parse_hex_color(&self.active_fg)
-                .unwrap_or_else(|| parse_hex_color(&def.active_fg).unwrap()),
-            inactive_fg: parse_hex_color(&self.inactive_fg)
-                .unwrap_or_else(|| parse_hex_color(&def.inactive_fg).unwrap()),
-            modified_fg: parse_hex_color(&self.modified_fg)
-                .unwrap_or_else(|| parse_hex_color(&def.modified_fg).unwrap()),
-            diag_error: parse_hex_color(&self.diag_error)
-                .unwrap_or_else(|| parse_hex_color(&def.diag_error).unwrap()),
-            diag_warn: parse_hex_color(&self.diag_warn)
-                .unwrap_or_else(|| parse_hex_color(&def.diag_warn).unwrap()),
-            git_modified: parse_hex_color(&self.git_modified)
-                .unwrap_or_else(|| parse_hex_color(&def.git_modified).unwrap()),
-            git_added: parse_hex_color(&self.git_added)
-                .unwrap_or_else(|| parse_hex_color(&def.git_added).unwrap()),
-            git_untracked: parse_hex_color(&self.git_untracked)
-                .unwrap_or_else(|| parse_hex_color(&def.git_untracked).unwrap()),
+impl ThemeColors {
+    /// Built-in fallback palette (Catppuccin Mocha).
+    pub const fn default_palette() -> Self {
+        Self {
+            background: Color::Rgb(0x1e, 0x1e, 0x2e),
+            border: Color::Rgb(0x45, 0x47, 0x5a),
+            tab_header_fg: Color::Rgb(0x89, 0xb4, 0xfa),
+            active_bg: Color::Rgb(0x31, 0x32, 0x44),
+            active_fg: Color::Rgb(0xcd, 0xd6, 0xf4),
+            inactive_fg: Color::Rgb(0xa6, 0xad, 0xc8),
+            modified_fg: Color::Rgb(0xf9, 0xe2, 0xaf),
+            diag_error: Color::Rgb(0xf3, 0x8b, 0xa8),
+            diag_warn: Color::Rgb(0xfa, 0xb3, 0x87),
+            git_modified: Color::Rgb(0xf9, 0xe2, 0xaf),
+            git_added: Color::Rgb(0xa6, 0xe3, 0xa1),
+            git_untracked: Color::Rgb(0x94, 0xe2, 0xd5),
         }
+    }
+}
+
+impl Default for ThemeColors {
+    fn default() -> Self {
+        Self::default_palette()
+    }
+}
+
+impl ColorConfig {
+    /// Resolves `ThemeColors` using `config.toml` and (when `source == ColorSource::Nvim`)
+    /// the latest Neovim colorscheme palette.
+    ///
+    /// Precedence: explicit `config.toml` color > Neovim color > built-in default.
+    pub fn resolve_theme(&self, nvim: Option<&NvimColorPalette>) -> ThemeColors {
+        let def = ThemeColors::default_palette();
+        let nvim = if self.source == ColorSource::Nvim {
+            nvim
+        } else {
+            None
+        };
+
+        let pick = |cfg_val: &Option<String>, nvim_val: Option<Color>, fallback: Color| -> Color {
+            cfg_val
+                .as_deref()
+                .and_then(parse_hex_color)
+                .or(nvim_val)
+                .unwrap_or(fallback)
+        };
+
+        ThemeColors {
+            background: pick(&self.background, nvim.and_then(|p| p.background), def.background),
+            border: pick(&self.border, nvim.and_then(|p| p.border), def.border),
+            tab_header_fg: pick(
+                &self.tab_header_fg,
+                nvim.and_then(|p| p.tab_header_fg),
+                def.tab_header_fg,
+            ),
+            active_bg: pick(&self.active_bg, nvim.and_then(|p| p.active_bg), def.active_bg),
+            active_fg: pick(&self.active_fg, nvim.and_then(|p| p.active_fg), def.active_fg),
+            inactive_fg: pick(
+                &self.inactive_fg,
+                nvim.and_then(|p| p.inactive_fg),
+                def.inactive_fg,
+            ),
+            modified_fg: pick(
+                &self.modified_fg,
+                nvim.and_then(|p| p.modified_fg),
+                def.modified_fg,
+            ),
+            diag_error: pick(&self.diag_error, nvim.and_then(|p| p.diag_error), def.diag_error),
+            diag_warn: pick(&self.diag_warn, nvim.and_then(|p| p.diag_warn), def.diag_warn),
+            git_modified: pick(
+                &self.git_modified,
+                nvim.and_then(|p| p.git_modified),
+                def.git_modified,
+            ),
+            git_added: pick(&self.git_added, nvim.and_then(|p| p.git_added), def.git_added),
+            git_untracked: pick(
+                &self.git_untracked,
+                nvim.and_then(|p| p.git_untracked),
+                def.git_untracked,
+            ),
+        }
+    }
+
+    pub fn to_theme(&self) -> ThemeColors {
+        self.resolve_theme(None)
     }
 }
 
@@ -171,9 +297,14 @@ impl Config {
     }
 }
 
-/// Parses a `#RRGGBB` hex color string into `ratatui::style::Color::Rgb`.
+/// Parses a `#RRGGBB` hex color string (or `"reset"` for terminal default/transparent)
+/// into `ratatui::style::Color`.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
-    let hex = s.trim().strip_prefix('#')?;
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("reset") {
+        return Some(Color::Reset);
+    }
+    let hex = trimmed.strip_prefix('#')?;
     if hex.len() != 6 {
         return None;
     }
@@ -205,6 +336,7 @@ background = "#112233"
         assert_eq!(cfg.sidebar.max_width, 50);
         assert!(!cfg.sidebar.visible_on_start);
         assert!(cfg.sidebar.show_icons);
+        assert_eq!(cfg.colors.source, ColorSource::Nvim);
 
         let theme = cfg.colors.to_theme();
         assert_eq!(theme.background, Color::Rgb(0x11, 0x22, 0x33));
@@ -212,9 +344,86 @@ background = "#112233"
     }
 
     #[test]
+    fn resolves_nvim_palette_with_partial_config_overrides_and_source_switch() {
+        let palette = NvimColorPalette {
+            background: Some(Color::Reset),
+            border: Some(Color::Rgb(0x22, 0x33, 0x44)),
+            active_bg: Some(Color::Indexed(236)),
+            ..Default::default()
+        };
+
+        // Default source = "nvim": explicit config overrides Neovim, unspecified falls back to Neovim,
+        // and missing Neovim fields fall back to built-in defaults.
+        let cfg_nvim = Config::parse_str(
+            r##"
+[colors]
+border = "#aa00bb"
+"##,
+        )
+        .expect("parse nvim source toml");
+        let resolved = cfg_nvim.colors.resolve_theme(Some(&palette));
+        assert_eq!(resolved.background, Color::Reset);
+        assert_eq!(resolved.border, Color::Rgb(0xaa, 0x00, 0xbb));
+        assert_eq!(resolved.active_bg, Color::Indexed(236));
+        assert_eq!(resolved.diag_error, ThemeColors::default_palette().diag_error);
+
+        // source = "config": ignores Neovim palette completely.
+        let cfg_manual = Config::parse_str(
+            r##"
+[colors]
+source = "config"
+border = "#aa00bb"
+"##,
+        )
+        .expect("parse config source toml");
+        assert_eq!(cfg_manual.colors.source, ColorSource::Config);
+        let resolved_manual = cfg_manual.colors.resolve_theme(Some(&palette));
+        assert_eq!(
+            resolved_manual.background,
+            ThemeColors::default_palette().background
+        );
+        assert_eq!(resolved_manual.border, Color::Rgb(0xaa, 0x00, 0xbb));
+        assert_eq!(
+            resolved_manual.active_bg,
+            ThemeColors::default_palette().active_bg
+        );
+    }
+
+    #[test]
+    fn parses_nvim_color_palette_from_rpc_value() {
+        let payload = Value::Map(vec![
+            (
+                Value::from("background"),
+                Value::Map(vec![(Value::from("kind"), Value::from("reset"))]),
+            ),
+            (
+                Value::from("border"),
+                Value::Map(vec![
+                    (Value::from("kind"), Value::from("rgb")),
+                    (Value::from("value"), Value::from(0x123456_u64)),
+                ]),
+            ),
+            (
+                Value::from("active_bg"),
+                Value::Map(vec![
+                    (Value::from("kind"), Value::from("indexed")),
+                    (Value::from("value"), Value::from(240_u64)),
+                ]),
+            ),
+        ]);
+        let palette = NvimColorPalette::from_rpc_value(&payload).expect("parse palette");
+        assert_eq!(palette.background, Some(Color::Reset));
+        assert_eq!(palette.border, Some(Color::Rgb(0x12, 0x34, 0x56)));
+        assert_eq!(palette.active_bg, Some(Color::Indexed(240)));
+        assert_eq!(palette.diag_error, None);
+    }
+
+    #[test]
     fn parse_hex_color_handles_valid_and_invalid_inputs() {
         assert_eq!(parse_hex_color("#1e1e2e"), Some(Color::Rgb(30, 30, 46)));
         assert_eq!(parse_hex_color("#FFFFFF"), Some(Color::Rgb(255, 255, 255)));
+        assert_eq!(parse_hex_color("reset"), Some(Color::Reset));
+        assert_eq!(parse_hex_color("RESET"), Some(Color::Reset));
         assert_eq!(parse_hex_color("1e1e2e"), None);
         assert_eq!(parse_hex_color("#123"), None);
         assert_eq!(parse_hex_color("#zzzzzz"), None);

@@ -746,4 +746,121 @@ vim.diagnostic.set(ns, buf, {
 
         nvim.input(":qa!<CR>").unwrap();
     }
+
+    #[tokio::test]
+    async fn bridge_lua_syncs_colorscheme_and_custom_highlight_overrides() {
+        use ratatui::style::Color;
+
+        use crate::config::NvimColorPalette;
+
+        let args = vec!["--clean".to_string(), "-n".to_string()];
+        let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
+
+        nvim.ui_attach(60, 20).await.expect("ui_attach");
+        nvim.inject_bridge().await.expect("inject_bridge");
+
+        // 1. Initial sidebar:colors notification should arrive immediately after injection.
+        let initial = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:colors"
+                    && let Some(val) = notif.params.first()
+                    && let Some(palette) = NvimColorPalette::from_rpc_value(val)
+                {
+                    return Some(palette);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        assert!(initial.is_some(), "expected initial sidebar:colors notification");
+
+        // 2. Enable termguicolors, set custom highlights (including CursorLine matching Normal bg
+        //    to verify active_bg falls back to Visual), and fire ColorScheme.
+        nvim.rpc()
+            .request(
+                "nvim_exec_lua",
+                vec![
+                    Value::from(
+                        r#"
+vim.o.termguicolors = true
+vim.api.nvim_set_hl(0, "NvimVblistBackground", {})
+vim.api.nvim_set_hl(0, "NormalSB", {})
+vim.api.nvim_set_hl(0, "NormalFloat", {})
+vim.api.nvim_set_hl(0, "Normal", { fg = 0xddeeff, bg = 0x102030 })
+vim.api.nvim_set_hl(0, "CursorLine", { bg = 0x102030 })
+vim.api.nvim_set_hl(0, "Visual", { bg = 0x304050 })
+vim.api.nvim_set_hl(0, "DiagnosticError", { fg = 0xff1122 })
+vim.api.nvim_set_hl(0, "NvimVblistBorder", { fg = 0xabcdef })
+vim.api.nvim_exec_autocmds("ColorScheme", {})
+"#,
+                    ),
+                    Value::Array(vec![]),
+                ],
+            )
+            .await
+            .expect("apply custom highlights");
+
+        let updated = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:colors"
+                    && let Some(val) = notif.params.first()
+                    && let Some(palette) = NvimColorPalette::from_rpc_value(val)
+                    && palette.background == Some(Color::Rgb(0x10, 0x20, 0x30))
+                {
+                    return Some(palette);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+        .expect("expected updated sidebar:colors with RGB palette");
+
+        assert_eq!(updated.active_bg, Some(Color::Rgb(0x30, 0x40, 0x50)));
+        assert_eq!(updated.active_fg, Some(Color::Rgb(0xdd, 0xee, 0xff)));
+        assert_eq!(updated.diag_error, Some(Color::Rgb(0xff, 0x11, 0x22)));
+        assert_eq!(updated.border, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+
+        // 3. Switching off termguicolors triggers OptionSet and switches to indexed/reset colors.
+        nvim.rpc()
+            .request(
+                "nvim_exec_lua",
+                vec![
+                    Value::from(
+                        r#"
+vim.api.nvim_set_hl(0, "Normal", { ctermfg = 15, ctermbg = 235 })
+vim.o.termguicolors = false
+"#,
+                    ),
+                    Value::Array(vec![]),
+                ],
+            )
+            .await
+            .expect("disable termguicolors");
+
+        let indexed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:colors"
+                    && let Some(val) = notif.params.first()
+                    && let Some(palette) = NvimColorPalette::from_rpc_value(val)
+                    && palette.background == Some(Color::Indexed(235))
+                {
+                    return Some(palette);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        assert!(
+            indexed.is_some(),
+            "expected sidebar:colors with Color::Indexed(235) after termguicolors=false"
+        );
+
+        nvim.input(":qa!<CR>").unwrap();
+    }
 }

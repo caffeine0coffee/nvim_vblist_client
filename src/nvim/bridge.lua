@@ -7,7 +7,9 @@ end
 
 local uv = vim.uv or vim.loop
 local state_timer = uv.new_timer()
+local color_timer = uv.new_timer()
 local DEBOUNCE_MS = 20
+local COLOR_DEBOUNCE_MS = 30
 
 local IGNORED_FILETYPES = {
   ["neo-tree"] = true,
@@ -142,6 +144,162 @@ local function emit_git_refresh()
   pcall(vim.rpcnotify, chan, "sidebar:git_refresh", vim.fn.getcwd())
 end
 
+local function colors_equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return false
+  end
+  return a.kind == b.kind and a.value == b.value
+end
+
+local function get_hl_color(group, attr, use_gui)
+  if not vim.api.nvim_get_hl then
+    return nil
+  end
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = group, link = false })
+  if not ok or type(hl) ~= "table" then
+    return nil
+  end
+  local target = attr
+  if hl.reverse then
+    target = (attr == "fg" and "bg" or "fg")
+  end
+  if use_gui then
+    local val = hl[target]
+    if type(val) == "number" then
+      return { kind = "rgb", value = val }
+    end
+  else
+    local key = (target == "fg") and "ctermfg" or "ctermbg"
+    local val = hl[key]
+    if type(val) == "number" then
+      return { kind = "indexed", value = val }
+    end
+  end
+  return nil
+end
+
+local function first_color(candidates, use_gui, avoid)
+  local fallback = nil
+  for _, cand in ipairs(candidates) do
+    local col = get_hl_color(cand[1], cand[2], use_gui)
+    if col then
+      if cand[3] or not avoid or not colors_equal(col, avoid) then
+        return col
+      end
+      if not fallback then
+        fallback = col
+      end
+    end
+  end
+  return fallback
+end
+
+local function collect_colors()
+  local use_gui = vim.o.termguicolors == true
+
+  local background = first_color({
+    { "NvimVblistBackground", "bg", true },
+    { "NormalSB", "bg" },
+    { "NormalFloat", "bg" },
+    { "Normal", "bg" },
+  }, use_gui)
+  if not background then
+    background = { kind = "reset" }
+  end
+
+  local avoid_bg = (background.kind ~= "reset") and background or nil
+
+  return {
+    background = background,
+    border = first_color({
+      { "NvimVblistBorder", "fg", true },
+      { "WinSeparator", "fg" },
+      { "VertSplit", "fg" },
+      { "FloatBorder", "fg" },
+      { "Comment", "fg" },
+    }, use_gui),
+    tab_header_fg = first_color({
+      { "NvimVblistTabHeader", "fg", true },
+      { "Title", "fg" },
+      { "Directory", "fg" },
+      { "TabLineSel", "fg" },
+      { "Normal", "fg" },
+    }, use_gui),
+    active_bg = first_color({
+      { "NvimVblistActive", "bg", true },
+      { "CursorLine", "bg" },
+      { "Visual", "bg" },
+      { "PmenuSel", "bg" },
+      { "StatusLine", "bg" },
+    }, use_gui, avoid_bg),
+    active_fg = first_color({
+      { "NvimVblistActive", "fg", true },
+      { "Normal", "fg" },
+      { "TabLineSel", "fg" },
+    }, use_gui),
+    inactive_fg = first_color({
+      { "NvimVblistInactive", "fg", true },
+      { "Comment", "fg" },
+      { "NonText", "fg" },
+      { "TabLine", "fg" },
+    }, use_gui),
+    modified_fg = first_color({
+      { "NvimVblistModified", "fg", true },
+      { "DiagnosticWarn", "fg" },
+      { "Changed", "fg" },
+      { "DiffChange", "fg" },
+      { "WarningMsg", "fg" },
+    }, use_gui),
+    diag_error = first_color({
+      { "NvimVblistDiagError", "fg", true },
+      { "DiagnosticError", "fg" },
+      { "ErrorMsg", "fg" },
+    }, use_gui),
+    diag_warn = first_color({
+      { "NvimVblistDiagWarn", "fg", true },
+      { "DiagnosticWarn", "fg" },
+      { "WarningMsg", "fg" },
+    }, use_gui),
+    git_modified = first_color({
+      { "NvimVblistGitModified", "fg", true },
+      { "GitSignsChange", "fg" },
+      { "Changed", "fg" },
+      { "DiffChange", "fg" },
+      { "DiagnosticWarn", "fg" },
+    }, use_gui),
+    git_added = first_color({
+      { "NvimVblistGitAdded", "fg", true },
+      { "GitSignsAdd", "fg" },
+      { "Added", "fg" },
+      { "DiffAdd", "fg" },
+      { "String", "fg" },
+    }, use_gui),
+    git_untracked = first_color({
+      { "NvimVblistGitUntracked", "fg", true },
+      { "GitSignsUntracked", "fg" },
+      { "DiagnosticInfo", "fg" },
+      { "DiagnosticHint", "fg" },
+      { "Special", "fg" },
+    }, use_gui),
+  }
+end
+
+local function emit_colors()
+  local ok, payload = pcall(collect_colors)
+  if ok and payload then
+    pcall(vim.rpcnotify, chan, "sidebar:colors", payload)
+  end
+end
+
+local function schedule_colors()
+  if not color_timer then
+    emit_colors()
+    return
+  end
+  color_timer:stop()
+  color_timer:start(COLOR_DEBOUNCE_MS, 0, vim.schedule_wrap(emit_colors))
+end
+
 local augroup = vim.api.nvim_create_augroup("NvimVblistClientBridge", { clear = true })
 
 vim.api.nvim_create_autocmd({
@@ -172,6 +330,21 @@ vim.api.nvim_create_autocmd({
   callback = emit_git_refresh,
 })
 
+vim.api.nvim_create_autocmd({
+  "ColorScheme",
+  "UIEnter",
+  "VimEnter",
+}, {
+  group = augroup,
+  callback = schedule_colors,
+})
+
+vim.api.nvim_create_autocmd("OptionSet", {
+  group = augroup,
+  pattern = { "background", "termguicolors" },
+  callback = schedule_colors,
+})
+
 local commands = {
   SidebarToggle = "toggle",
   SidebarFocus = "focus",
@@ -188,8 +361,10 @@ for cmd_name, action in pairs(commands) do
   end, {})
 end
 
--- Expose immediate state refresh for client-initiated operations (e.g. :tabmove).
+-- Expose immediate refresh hooks for client-initiated operations (e.g. :tabmove).
 _G.__nvim_vblist_emit_state = emit_state
+_G.__nvim_vblist_emit_colors = emit_colors
 
--- Push initial state immediately upon injection.
+-- Push initial state and colorscheme immediately upon injection.
 emit_state()
+emit_colors()

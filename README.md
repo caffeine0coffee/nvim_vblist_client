@@ -22,8 +22,9 @@ Neovim 内部のウィンドウ管理システムとは独立してサイドバ�
   - ドラッグ＆ドロップによる順序変更（タブページは `:tabmove` と同期、バッファは同一タブ内の並べ替えや別タブへの移動が可能）。
   - Neovim 側ユーザーコマンド（`:SidebarFocus` 等）からサイドバーを操作でき、`init.lua` で自由にキーバインド可能。
   - Kitty Keyboard Protocol 対応端末では `Ctrl+Shift+<key>` 等の修飾キーも Neovim へそのまま透過送信します。
-- **TOML による一元設定**
-  - サイドバー幅・最小/最大幅・配色テーマを `~/.config/nvim_vblist_client/config.toml` でカスタマイズできます。
+- **Neovim カラースキーム自動追従 ＆ TOML カスタマイズ**
+  - デフォルトで Neovim のアクティブなカラースキーム（`:colorscheme` / `background` / `termguicolors` / 透過背景）に自動追従します。
+  - `~/.config/nvim_vblist_client/config.toml` で任意の項目のみ個別上書きしたり、`colors.source = "config"` で手動配色に固定したりできます。Neovim 側の `NvimVblist*` ハイライトグループによる上書きにも対応しています。
 
 ---
 
@@ -142,18 +143,22 @@ show_git_status = true
 show_diagnostics = true
 
 [colors]
-background = "#1e1e2e"
-border = "#45475a"
-tab_header_fg = "#89b4fa"
-active_bg = "#313244"
-active_fg = "#cdd6f4"
-inactive_fg = "#a6adc8"
-modified_fg = "#f9e2af"
-diag_error = "#f38ba8"
-diag_warn = "#fab387"
-git_modified = "#f9e2af"
-git_added = "#a6e3a1"
-git_untracked = "#94e2d5"
+# "nvim"（デフォルト: Neovim カラースキームへ自動追従）または "config"（手動固定）
+source = "nvim"
+
+# 以下は必要なキーだけ指定して上書き可能（"#RRGGBB" または透過背景用の "reset"）
+# background = "#1e1e2e"
+# border = "#45475a"
+# tab_header_fg = "#89b4fa"
+# active_bg = "#313244"
+# active_fg = "#cdd6f4"
+# inactive_fg = "#a6adc8"
+# modified_fg = "#f9e2af"
+# diag_error = "#f38ba8"
+# diag_warn = "#fab387"
+# git_modified = "#f9e2af"
+# git_added = "#a6e3a1"
+# git_untracked = "#94e2d5"
 ```
 
 ---

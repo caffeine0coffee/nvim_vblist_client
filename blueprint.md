@@ -25,7 +25,7 @@
 | **操作方式** | マウス操作（クリック切替・中クリック/×で閉じる・ドラッグ並替＆タブ間移動・スクロール・境界ドラッグ幅変更）＋ Neovim 側 RPC コマンド連携（`:SidebarFocus` 等を `init.lua` から自由にキーバインド可能）。サイドバーフォーカス時は `j/k/J/K/Enter/d/Esc` で操作 |
 | **順序変更・永続化** | クライアント側で Tabpage ごとのバッファ所属・表示順序を管理（Neovim のウィンドウ分割レイアウトは壊さない）。タブページの並べ替えのみ `:tabmove` と同期。v1 はセッション内メモリ保持（cwd 単位の永続化は将来拡張） |
 | **外部連携** | プラグイン非依存。LSP 診断は Neovim 標準 API (`vim.diagnostic.get()`)、Git 状態は Rust 側で非同期 `git status --porcelain` を実行 |
-| **テーマ・設定** | 配色・アイコン・幅などはすべてクライアント側の TOML 設定ファイル（`~/.config/nvim_vblist_client/config.toml`）で一元管理（Neovim カラースキームには追従しない） |
+| **テーマ・設定** | 配色はデフォルトで Neovim カラースキームに自動追従（`colors.source = "nvim"`、`bridge.lua` の `sidebar:colors` 通知経由）。`~/.config/nvim_vblist_client/config.toml` で任意のキーのみ個別上書き、または `source = "config"` による手動固定が可能。Neovim 側 `NvimVblist*` ハイライトグループによる上書きにも対応 |
 | **CLI起動仕様** | `nvim_vblist_client [nvim引数...]` で `nvim --embed` に引数を透過パススルー（子プロセスへ環境変数 `NVIM_VBLIST_CLIENT=1` を付与） |
 
 ---
@@ -111,6 +111,7 @@ src/
   - `BufAdd`, `BufDelete`, `BufWipeout`, `BufEnter`, `BufModifiedSet`, `BufFilePost`, `WinEnter`, `WinNew`, `WinClosed`, `TabNew`, `TabClosed`, `TabEnter`, `DiagnosticChanged` をフック。
   - デバウンス（16〜30ms）後に全 Tabpage→Window→Buffer 構造および全 `buflisted` バッファ情報（パス・modified・readonly・filetype・LSP診断数）を `vim.rpcnotify(chan, "sidebar:state", payload)` で送信。
   - `BufWritePost`, `FocusGained`, `DirChanged` で `sidebar:git_refresh` を通知し、Rust 側の非同期 Git ワーカーを起動。
+  - `ColorScheme`, `UIEnter`, `VimEnter`, `OptionSet`（`background`, `termguicolors`）をフックし、デバウンス（30ms）後に `vim.api.nvim_get_hl` で解決した意味的ハイライト色（RGB / 256色インデックス / 透過 `reset`、`NvimVblist*` 専用グループ優先、`reverse` 反転・同色回避フォールバック対応）を `vim.rpcnotify(chan, "sidebar:colors", payload)` で送信。
 - **Neovim 側ユーザーコマンド**:
   - `:SidebarToggle`, `:SidebarFocus`, `:SidebarFocusNvim`, `:SidebarNext`, `:SidebarPrev`, `:SidebarMoveUp`, `:SidebarMoveDown`
   - 実行時は `vim.rpcnotify(chan, "sidebar:cmd", ...)` を送信するのみ。ユーザーは `init.lua` から自由にキーマップ可能。
@@ -131,6 +132,9 @@ src/
   - `col > sidebar_width`: `nvim_col = col - (sidebar_width + 1)` に変換して `nvim_input_mouse` へ転送。
 
 ### 5.5 TOML 設定ファイル（`~/.config/nvim_vblist_client/config.toml`）
+- 色の解決優先順位（`source = "nvim"` 時）: `config.toml` で明示指定した色 ＞ Neovim カラースキームから自動取得した色 ＞ 組み込みデフォルト（Catppuccin Mocha）。
+- 値には `#RRGGBB` に加え、端末デフォルト/透過背景用の `"reset"` も指定可能。
+
 ```toml
 [sidebar]
 width = 28
@@ -142,18 +146,21 @@ show_git_status = true
 show_diagnostics = true
 
 [colors]
-background = "#1e1e2e"
-border = "#45475a"
-tab_header_fg = "#89b4fa"
-active_bg = "#313244"
-active_fg = "#cdd6f4"
-inactive_fg = "#a6adc8"
-modified_fg = "#f9e2af"
-diag_error = "#f38ba8"
-diag_warn = "#fab387"
-git_modified = "#f9e2af"
-git_added = "#a6e3a1"
-git_untracked = "#94e2d5"
+# "nvim"（デフォルト: Neovim カラースキームに自動追従）または "config"（手動固定）
+source = "nvim"
+# 以下は必要に応じて個別上書き可能（未指定時は Neovim または組み込みデフォルトを使用）
+# background = "#1e1e2e"
+# border = "#45475a"
+# tab_header_fg = "#89b4fa"
+# active_bg = "#313244"
+# active_fg = "#cdd6f4"
+# inactive_fg = "#a6adc8"
+# modified_fg = "#f9e2af"
+# diag_error = "#f38ba8"
+# diag_warn = "#fab387"
+# git_modified = "#f9e2af"
+# git_added = "#a6e3a1"
+# git_untracked = "#94e2d5"
 ```
 
 ---

@@ -48,6 +48,9 @@
 - [x] Nerd Font アイコン対応
 - [x] 重複ファイル名の親ディレクトリパス補完表示
 
+### 追加機能・改善
+- [x] Neovim カラースキーム自動追従（`sidebar:colors` RPC 同期、`colors.source = "nvim"` デフォルト、`config.toml` 個別上書き、`NvimVblist*` ハイライトグループ対応）
+
 ---
 
 ## 対応履歴（Changelog）
@@ -93,3 +96,10 @@
   - `blueprint.md` / `README.md` を最新仕様へ更新し、全 24 テスト（実 Git リポジトリ照会テストおよび実 Neovim での `vim.diagnostic.set` 通知・`sidebar:git_refresh` 統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
 - **環境変数 `NVIM_VBLIST_CLIENT=1` の付与**:
   - `src/nvim/mod.rs` の `NvimSession::spawn` で `nvim --embed` 子プロセスへ `NVIM_VBLIST_CLIENT=1` を設定し、`init.lua` 内から `vim.env.NVIM_VBLIST_CLIENT == "1"` で通常 `nvim` との分岐ができるように対応（統合テスト・`blueprint.md`・`README.md` 更新済み）。
+
+### 2026-12-02
+- **Neovim カラースキーム自動追従機能を実装**:
+  - `src/nvim/bridge.lua` に `collect_colors()` / `emit_colors()` / `schedule_colors()` を追加し、注入直後および `ColorScheme` / `UIEnter` / `VimEnter` / `OptionSet`（`background`, `termguicolors`）イベントで 30ms デバウンス後に `sidebar:colors` RPC 通知を送信するよう実装（`vim.api.nvim_get_hl` のフォールバックチェーン、`NvimVblist*` 専用ハイライトグループ優先、`reverse` 反転、透過背景 `reset`、非 TrueColor 環境の 256 色インデックス、`active_bg == background` 回避対応）。
+  - `src/config.rs` に `ColorSource`（デフォルト `nvim` / 手動固定 `config`）、`Option<String>` ベースの `ColorConfig`、`NvimColorPalette::from_rpc_value()`、`ColorConfig::resolve_theme()`（優先順位: `config.toml` 明示指定 ＞ Neovim 取得色 ＞ 組み込みデフォルト）、`"reset"` キーワード対応を追加。
+  - `src/app.rs` で `sidebar:colors` RPC 通知を受信した際に `ThemeColors` を動的更新して再描画するよう統合。
+  - `blueprint.md` / `README.md` を最新仕様へ更新し、全 27 テスト（実 Neovim v0.9.5 での `ColorScheme` / `OptionSet` / `NvimVblist*` / フォールバック統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
