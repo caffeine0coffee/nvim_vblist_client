@@ -83,7 +83,7 @@ src/
 ├── sidebar/
 │   ├── mod.rs           # サイドバー状態（選択カーソル、スクロール位置、開閉状態、幅、表示トグル、Gitキャッシュ）
 │   ├── model.rs         # Tabpage / Buffer ツリー構造、カスタム順序管理、重複ファイル名の親パス補完
-│   ├── icons.rs         # ファイル名・拡張子・filetype からの Nerd Font アイコン解決
+│   ├── icons.rs         # ファイル名・拡張子・filetype からの Nerd Font アイコン解決（config.toml 個別上書き対応）
 │   └── git.rs           # 非同期 `git status --porcelain=v1 -z -uall` 実行・デバウンス・キャッシュ
 └── ui/
     ├── mod.rs           # 全体レイアウト（左: サイドバー | 境界線 | 右: Neovimグリッド）
@@ -134,6 +134,7 @@ src/
 ### 5.5 TOML 設定ファイル（`~/.config/nvim_vblist_client/config.toml`）
 - 色の解決優先順位（`source = "nvim"` 時）: `config.toml` で明示指定した色 ＞ Neovim カラースキームから自動取得した色 ＞ 組み込みデフォルト（Catppuccin Mocha）。
 - 値には `#RRGGBB` に加え、端末デフォルト/透過背景用の `"reset"` も指定可能。
+- アイコンは `[icons.filename.<name>]` / `[icons.ext.<ext>]` / `[icons.filetype.<ft>]` / `[icons.default]` で `glyph`・`color` を個別上書き可能（優先順位: `filename` ＞ `ext` ＞ `filetype` ＞ 組み込みデフォルト ＞ `default`）。`glyph` のみ・`color` のみの部分上書きや、`color = "reset"`（行文字色に追従）にも対応。
 
 ```toml
 [sidebar]
@@ -161,6 +162,20 @@ source = "nvim"
 # git_modified = "#f9e2af"
 # git_added = "#a6e3a1"
 # git_untracked = "#94e2d5"
+
+# ファイルアイコン・色の個別カスタマイズ（任意）
+# [icons.ext.h]
+# glyph = ""
+# color = "#cba6f7"
+# [icons.ext.cpp]
+# color = "#89b4fa"
+# [icons.filename."Makefile"]
+# color = "#fab387"
+# [icons.filetype.python]
+# color = "#a6e3a1"
+# [icons.default]
+# glyph = ""
+# color = "reset"
 ```
 
 ---

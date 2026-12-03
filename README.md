@@ -159,6 +159,26 @@ source = "nvim"
 # git_modified = "#f9e2af"
 # git_added = "#a6e3a1"
 # git_untracked = "#94e2d5"
+
+# ファイルアイコン・色の個別カスタマイズ（任意）
+# glyph のみ・color のみの部分上書きや、color = "reset"（行の文字色に追従）も可能
+# 優先順位: filename > ext > filetype > 組み込みデフォルト > default
+# [icons.ext.h]
+# glyph = ""
+# color = "#cba6f7"
+#
+# [icons.ext.cpp]
+# color = "#89b4fa"
+#
+# [icons.filename."Makefile"]
+# color = "#fab387"
+#
+# [icons.filetype.python]
+# color = "#a6e3a1"
+#
+# [icons.default]
+# glyph = ""
+# color = "reset"
 ```
 
 ---

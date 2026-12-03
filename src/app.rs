@@ -29,7 +29,7 @@ pub async fn run(
 ) -> Result<()> {
     let config = Config::load();
     let mut theme = config.colors.to_theme();
-    let mut sidebar = SidebarState::from_config(&config.sidebar);
+    let mut sidebar = SidebarState::from_config(&config.sidebar, &config.icons);
 
     let initial_size = terminal.size()?;
     let mut term_width = initial_size.width.max(1);

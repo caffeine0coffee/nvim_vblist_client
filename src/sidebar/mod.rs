@@ -2,8 +2,9 @@ pub mod git;
 pub mod icons;
 pub mod model;
 
-use crate::config::SidebarConfig;
+use crate::config::{IconConfig, SidebarConfig};
 use self::git::GitStatusSnapshot;
+use self::icons::IconResolver;
 use self::model::{ReorderOutcome, SidebarItem, SidebarModel};
 
 const MIN_NVIM_COLS: u16 = 10;
@@ -22,10 +23,11 @@ pub struct SidebarState {
     pub selected_index: usize,
     pub model: SidebarModel,
     pub git: GitStatusSnapshot,
+    pub icons: IconResolver,
 }
 
 impl SidebarState {
-    pub fn from_config(cfg: &SidebarConfig) -> Self {
+    pub fn from_config(cfg: &SidebarConfig, icons: &IconConfig) -> Self {
         Self {
             visible: cfg.visible_on_start,
             width: cfg.width,
@@ -38,6 +40,7 @@ impl SidebarState {
             selected_index: 0,
             model: SidebarModel::default(),
             git: GitStatusSnapshot::default(),
+            icons: IconResolver::from_config(icons),
         }
     }
 

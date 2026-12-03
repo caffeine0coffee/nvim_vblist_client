@@ -50,6 +50,7 @@
 
 ### 追加機能・改善
 - [x] Neovim カラースキーム自動追従（`sidebar:colors` RPC 同期、`colors.source = "nvim"` デフォルト、`config.toml` 個別上書き、`NvimVblist*` ハイライトグループ対応）
+- [x] C/C++/ヘッダ用デフォルトアイコン改善（`.h`/`.hpp` を紫の `H` アイコンに分離、`.cpp` を青・`.c` を水色に調整）＆ `config.toml` の `[icons]` 個別カスタマイズ対応
 
 ---
 
@@ -103,3 +104,9 @@
   - `src/config.rs` に `ColorSource`（デフォルト `nvim` / 手動固定 `config`）、`Option<String>` ベースの `ColorConfig`、`NvimColorPalette::from_rpc_value()`、`ColorConfig::resolve_theme()`（優先順位: `config.toml` 明示指定 ＞ Neovim 取得色 ＞ 組み込みデフォルト）、`"reset"` キーワード対応を追加。
   - `src/app.rs` で `sidebar:colors` RPC 通知を受信した際に `ThemeColors` を動的更新して再描画するよう統合。
   - `blueprint.md` / `README.md` を最新仕様へ更新し、全 27 テスト（実 Neovim v0.9.5 での `ColorScheme` / `OptionSet` / `NvimVblist*` / フォールバック統合テスト含む）および `cargo clippy --all-targets -- -D warnings` のパスを確認。
+- **C/C++/ヘッダ用アイコン改善 ＆ `config.toml` アイコンカスタマイズ機能を実装**:
+  - `src/sidebar/icons.rs` の組み込みデフォルトを見直し、`.h` / `.hh` / `.hpp` / `.hxx` を `nf-fa-h_square` (`\u{f0fd}`)＋紫 (`#cba6f7`)、`.cc` / `.cpp` / `.cxx` を `nf-custom-cpp` (`\u{e61d}`)＋青 (`#89b4fa`)、`.c` を `nf-custom-c` (`\u{e61e}`)＋水色 (`#74c7ec`) に分離・調整。
+  - `src/config.rs` に `IconConfig` / `IconOverrideConfig`（`[icons.default]`, `[icons.ext.*]`, `[icons.filename.*]`, `[icons.filetype.*]`）を追加。
+  - `src/sidebar/icons.rs` に `IconResolver` を実装し、ファイル名・拡張子（先頭ドット・大文字小文字を正規化）・filetype・デフォルトに対する `glyph` / `color` の部分上書き・フル上書き・`color = "reset"`（行文字色追従）に対応。
+  - `src/sidebar/mod.rs` / `src/app.rs` / `src/ui/sidebar_view.rs` を更新して `IconResolver` を描画パイプラインへ統合。
+  - `blueprint.md` / `README.md` を最新仕様へ更新し、全 30 テストおよび `cargo clippy --all-targets -- -D warnings` のパスを確認。

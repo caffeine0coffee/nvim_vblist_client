@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ratatui::style::Color;
@@ -10,6 +11,7 @@ use serde::Deserialize;
 pub struct Config {
     pub sidebar: SidebarConfig,
     pub colors: ColorConfig,
+    pub icons: IconConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +67,24 @@ pub struct ColorConfig {
     pub git_modified: Option<String>,
     pub git_added: Option<String>,
     pub git_untracked: Option<String>,
+}
+
+/// Optional per-filename / per-extension / per-filetype / default icon overrides from `config.toml`.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct IconConfig {
+    pub default: Option<IconOverrideConfig>,
+    pub ext: HashMap<String, IconOverrideConfig>,
+    pub filename: HashMap<String, IconOverrideConfig>,
+    pub filetype: HashMap<String, IconOverrideConfig>,
+}
+
+/// Glyph and/or color override for a single icon rule.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct IconOverrideConfig {
+    pub glyph: Option<String>,
+    pub color: Option<String>,
 }
 
 /// Colors dynamically extracted from the active Neovim colorscheme via `sidebar:colors`.
@@ -427,5 +447,63 @@ border = "#aa00bb"
         assert_eq!(parse_hex_color("1e1e2e"), None);
         assert_eq!(parse_hex_color("#123"), None);
         assert_eq!(parse_hex_color("#zzzzzz"), None);
+    }
+
+    #[test]
+    fn parses_icons_config() {
+        let raw = r##"
+[icons.default]
+glyph = "?"
+color = "reset"
+
+[icons.ext.h]
+glyph = "H"
+color = "#cba6f7"
+
+[icons.ext.cpp]
+color = "#89b4fa"
+
+[icons.filename."Makefile"]
+color = "#fab387"
+
+[icons.filetype.python]
+glyph = "P"
+"##;
+        let cfg = Config::parse_str(raw).expect("parse icons config");
+        assert_eq!(
+            cfg.icons.default.as_ref().and_then(|d| d.glyph.as_deref()),
+            Some("?")
+        );
+        assert_eq!(
+            cfg.icons.default.as_ref().and_then(|d| d.color.as_deref()),
+            Some("reset")
+        );
+        assert_eq!(
+            cfg.icons.ext.get("h").and_then(|v| v.glyph.as_deref()),
+            Some("H")
+        );
+        assert_eq!(
+            cfg.icons.ext.get("h").and_then(|v| v.color.as_deref()),
+            Some("#cba6f7")
+        );
+        assert_eq!(cfg.icons.ext.get("cpp").and_then(|v| v.glyph.as_deref()), None);
+        assert_eq!(
+            cfg.icons.ext.get("cpp").and_then(|v| v.color.as_deref()),
+            Some("#89b4fa")
+        );
+        assert_eq!(
+            cfg.icons
+                .filename
+                .get("Makefile")
+                .and_then(|v| v.color.as_deref()),
+            Some("#fab387")
+        );
+        assert_eq!(
+            cfg.icons
+                .filetype
+                .get("python")
+                .and_then(|v| v.glyph.as_deref()),
+            Some("P")
+        );
     }
 }

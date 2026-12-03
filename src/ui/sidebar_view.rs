@@ -8,7 +8,6 @@ use crate::config::ThemeColors;
 use crate::input::mouse::{CLOSE_BUTTON_MIN_WIDTH, SidebarDragPreview};
 use crate::sidebar::SidebarState;
 use crate::sidebar::git::GitFileStatus;
-use crate::sidebar::icons::{self, FileIcon};
 use crate::sidebar::model::{DisplayLabel, SidebarItem};
 
 const MIN_NAME_COLS: usize = 4;
@@ -175,9 +174,9 @@ impl Widget for SidebarView<'_> {
                     let label = labels.get(buf_id).unwrap_or(&fallback_label);
 
                     let icon = if self.sidebar.show_icons {
-                        let file_icon: FileIcon = match info {
-                            Some(b) => icons::icon_for_buffer(&b.name, &b.filetype),
-                            None => icons::icon_for_buffer("", ""),
+                        let file_icon = match info {
+                            Some(b) => self.sidebar.icons.resolve(&b.name, &b.filetype),
+                            None => self.sidebar.icons.resolve("", ""),
                         };
                         let mut icon_style =
                             Style::default().fg(file_icon.color.unwrap_or(fg)).bg(bg);
@@ -414,7 +413,8 @@ mod tests {
 
     #[test]
     fn renders_icons_diagnostics_git_status_and_disambiguated_parent_path() {
-        let mut sidebar = SidebarState::from_config(&SidebarConfig::default());
+        let mut sidebar =
+            SidebarState::from_config(&SidebarConfig::default(), &crate::config::IconConfig::default());
         sidebar.model.apply_snapshot(NvimSnapshot {
             cwd: "/repo".into(),
             current_tab: 1,
