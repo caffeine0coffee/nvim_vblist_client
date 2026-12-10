@@ -307,7 +307,6 @@ vim.api.nvim_create_autocmd({
   "BufDelete",
   "BufWipeout",
   "BufEnter",
-  "BufModifiedSet",
   "BufFilePost",
   "WinEnter",
   "WinNew",
@@ -320,6 +319,19 @@ vim.api.nvim_create_autocmd({
   group = augroup,
   callback = schedule_state,
 })
+
+if vim.fn.exists("##BufModifiedSet") == 1 then
+  vim.api.nvim_create_autocmd("BufModifiedSet", {
+    group = augroup,
+    callback = schedule_state,
+  })
+else
+  vim.api.nvim_create_autocmd("OptionSet", {
+    group = augroup,
+    pattern = "modified",
+    callback = schedule_state,
+  })
+end
 
 vim.api.nvim_create_autocmd({
   "BufWritePost",

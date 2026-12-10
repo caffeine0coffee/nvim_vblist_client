@@ -863,4 +863,77 @@ vim.o.termguicolors = false
 
         nvim.input(":qa!<CR>").unwrap();
     }
+
+    #[tokio::test]
+    async fn bridge_lua_tracks_buffer_modified_changes() {
+        use crate::sidebar::model::SidebarModel;
+
+        let args = vec!["--clean".to_string(), "-n".to_string()];
+        let (nvim, mut notify_rx) = NvimSession::spawn(&args).expect("spawn nvim --embed");
+
+        nvim.ui_attach(60, 20).await.expect("ui_attach");
+        nvim.inject_bridge().await.expect("inject_bridge");
+
+        let mut model = SidebarModel::default();
+
+        // Wait for initial unmodified buffer state.
+        let got_init = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:state"
+                    && let Some(val) = notif.params.first()
+                    && model.apply_snapshot_value(val)
+                    && let Some(buf) = model.buffer(model.current_buf_id)
+                    && !buf.modified
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_init, "expected initial unmodified buffer state");
+
+        let cur_buf = model.current_buf_id;
+
+        // Modify buffer content and verify sidebar:state pushes modified=true.
+        nvim.input("ihello<Esc>").expect("edit buffer");
+        let got_modified = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:state"
+                    && let Some(val) = notif.params.first()
+                    && model.apply_snapshot_value(val)
+                    && let Some(buf) = model.buffer(cur_buf)
+                    && buf.modified
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_modified, "expected modified=true after editing buffer");
+
+        // Undo edit and verify sidebar:state pushes modified=false.
+        nvim.input("u").expect("undo edit");
+        let got_unmodified = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(notif) = notify_rx.recv().await {
+                if notif.method == "sidebar:state"
+                    && let Some(val) = notif.params.first()
+                    && model.apply_snapshot_value(val)
+                    && let Some(buf) = model.buffer(cur_buf)
+                    && !buf.modified
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_unmodified, "expected modified=false after undo");
+
+        nvim.input(":qa!<CR>").unwrap();
+    }
 }
